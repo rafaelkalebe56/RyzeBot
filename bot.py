@@ -39,6 +39,8 @@ class RyzeBot(discord.Client):
             p = channel.permissions_for(guild.me)
             if not (p.view_channel and p.send_messages and p.attach_files):
                 log.error('Faltam permissões no canal de boas-vindas.')
+            if not (p.add_reactions and p.read_message_history):
+                log.warning('Permita Adicionar reações e Ler histórico de mensagens para o aceno automático.')
 
     async def card(self, member):
         async with self.card_slots:
@@ -74,9 +76,14 @@ class RyzeBot(discord.Client):
         if card is not None:
             kwargs['file'] = discord.File(card, filename='boas-vindas.png')
         try:
-            await channel.send(**kwargs)
+            message = await channel.send(**kwargs)
         except discord.HTTPException as error:
             log.error('Boas-vindas não enviadas para %s: HTTP %s', member.id, error.status)
+            return
+        try:
+            await message.add_reaction('👋')
+        except discord.HTTPException as error:
+            log.warning('Boas-vindas enviadas, mas não consegui reagir com aceno: HTTP %s', error.status)
 
     async def send_dm(self, member):
         try:
