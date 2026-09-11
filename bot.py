@@ -1,0 +1,142 @@
+import asyncio
+import logging
+import os
+import discord
+from discord import app_commands
+import config as c
+from cards import make_card
+from messages import welcome_view
+
+log = logging.getLogger('ryzebot')
+
+
+class RyzeBot(discord.Client):
+    def __init__(self):
+        intents = discord.Intents.default()
+        intents.members = True
+        super().__init__(intents=intents, allowed_mentions=discord.AllowedMentions.none())
+        self.tree = app_commands.CommandTree(self)
+        self.card_slots = asyncio.Semaphore(3)
+
+    async def setup_hook(self):
+        # Guild registration makes these commands available in the configured server.
+        await self.tree.sync(guild=discord.Object(id=c.GUILD_ID))
+        # This dedicated bot has no global commands (removes old converter commands).
+        await self.tree.sync()
+
+    async def on_ready(self):
+        log.info('RyzeBot conectado: %s', self.user)
+        guild = self.get_guild(c.GUILD_ID)
+        if guild is None:
+            log.error('Adicione este bot ao servidor configurado em GUILD_ID.')
+            return
+        for role_id in (c.MEMBER_ROLE_ID, c.BOT_ROLE_ID):
+            role = guild.get_role(role_id)
+            if role is None or role.managed or role >= guild.me.top_role or not guild.me.guild_permissions.manage_roles:
+                log.error('Não consigo atribuir o cargo %s: confira existência, permissão e hierarquia.', role_id)
+        channel = guild.get_channel(c.WELCOME_CHANNEL_ID)
+        if channel:
+            p = channel.permissions_for(guild.me)
+            if not (p.view_channel and p.send_messages and p.attach_files):
+                log.error('Faltam permissões no canal de boas-vindas.')
+
+    async def card(self, member):
+        async with self.card_slots:
+            try:
+                avatar = await member.display_avatar.with_static_format('png').with_size(256).read()
+            except discord.HTTPException:
+                avatar = None
+                log.warning('Avatar indisponível para %s; usando imagem padrão.', member.id)
+            return await asyncio.to_thread(make_card, member.display_name, avatar)
+
+    async def assign_role(self, member):
+        role = member.guild.get_role(c.BOT_ROLE_ID if member.bot else c.MEMBER_ROLE_ID)
+        if not role:
+            log.error('Cargo não encontrado para membro %s', member.id)
+            return
+        try:
+            await member.add_roles(role, reason='Cargo automático de entrada — RyzeBot')
+        except discord.HTTPException as error:
+            log.error('Falha ao atribuir cargo ao membro %s: HTTP %s', member.id, error.status)
+
+    async def send_welcome(self, member):
+        channel = member.guild.get_channel(c.WELCOME_CHANNEL_ID)
+        if channel is None:
+            log.error('Canal de boas-vindas não encontrado.')
+            return
+        card = None
+        try:
+            card = await self.card(member)
+        except Exception:
+            log.exception('Não consegui montar o cartão; enviando boas-vindas em texto.')
+        kwargs = dict(view=welcome_view(member, with_image=card is not None),
+                      allowed_mentions=discord.AllowedMentions(users=[member], roles=False, everyone=False, replied_user=False))
+        if card is not None:
+            kwargs['file'] = discord.File(card, filename='boas-vindas.png')
+        try:
+            await channel.send(**kwargs)
+        except discord.HTTPException as error:
+            log.error('Boas-vindas não enviadas para %s: HTTP %s', member.id, error.status)
+
+    async def send_dm(self, member):
+        try:
+            await member.send(view=welcome_view(member, with_image=False, dm=True))
+        except discord.Forbidden:
+            log.info('DM fechada para %s; boas-vindas públicas e cargo continuam independentes.', member.id)
+        except discord.HTTPException as error:
+            log.warning('DM não enviada para %s: HTTP %s', member.id, error.status)
+
+    async def on_member_join(self, member):
+        if member.guild.id != c.GUILD_ID:
+            return
+        jobs = [self.assign_role(member)]
+        # Bots get their own role, without public welcome or DM.
+        if not member.bot:
+            jobs.extend([self.send_welcome(member), self.send_dm(member)])
+        results = await asyncio.gather(*jobs, return_exceptions=True)
+        for result in results:
+            if isinstance(result, Exception):
+                log.error('Falha em uma tarefa de entrada: %s', type(result).__name__)
+
+
+bot = RyzeBot()
+
+
+@bot.tree.command(name='previa', description='Mostra suas boas-vindas só para você, sem atribuir cargos.', guild=discord.Object(id=c.GUILD_ID))
+@app_commands.default_permissions(manage_guild=True)
+@app_commands.checks.has_permissions(manage_guild=True)
+@app_commands.describe(dm='Mostrar o modelo da mensagem privada.')
+async def preview(interaction: discord.Interaction, dm: bool = False):
+    await interaction.response.defer(ephemeral=True)
+    if dm:
+        await interaction.followup.send(view=welcome_view(interaction.user, with_image=False, dm=True), ephemeral=True)
+    else:
+        card = await bot.card(interaction.user)
+        await interaction.followup.send(view=welcome_view(interaction.user), file=discord.File(card, filename='boas-vindas.png'),
+                                        ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+
+
+@bot.tree.error
+async def command_error(interaction, error):
+    text = 'Você precisa de Gerenciar servidor para usar a prévia.' if isinstance(error, app_commands.MissingPermissions) else 'Não consegui montar a prévia. Confira os registros do bot.'
+    if not isinstance(error, app_commands.MissingPermissions):
+        log.error('Erro na prévia: %s', type(error).__name__)
+    if interaction.response.is_done():
+        await interaction.followup.send(text, ephemeral=True)
+    else:
+        await interaction.response.send_message(text, ephemeral=True)
+
+
+if __name__ == '__main__':
+    token = os.getenv('DISCORD_TOKEN', '').strip()
+    if not token or token == 'COLE_O_TOKEN_NA_RAILWAY':
+        raise SystemExit('Configure DISCORD_TOKEN no .env local ou nas Variables da Railway.')
+    discord.utils.setup_logging()
+    try:
+        bot.run(token, log_handler=None)
+    except discord.LoginFailure:
+        raise SystemExit('Token inválido: atualize DISCORD_TOKEN.')
+    except discord.PrivilegedIntentsRequired:
+        raise SystemExit('Ative Server Members Intent na seção Bot do Developer Portal.')
+    except discord.Forbidden:
+        raise SystemExit('Sem acesso para registrar comandos: confira GUILD_ID e instale com bot e applications.commands.')
