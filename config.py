@@ -15,3 +15,10 @@ RULES_EMOJI = '<:regras:1548078360645599283>'
 SERVER_EMOJI = '<:servidor:1548078380610490559>'
 RULES_URL = f'https://discord.com/channels/{GUILD_ID}/{RULES_CHANNEL_ID}'
 SERVER_URL = f'https://discord.com/channels/{GUILD_ID}'
+TICKETS_ENABLED = os.getenv('TICKETS_ENABLED', 'false').lower() == 'true'
+TICKET_PANEL_ID = int(os.getenv('TICKET_PANEL_ID', '1541537702107676672'))
+TICKET_OPEN_CATEGORY_ID = int(os.getenv('TICKET_OPEN_CATEGORY_ID', '1541537672063881266'))
+TICKET_ARCHIVE_CATEGORY_ID = int(os.getenv('TICKET_ARCHIVE_CATEGORY_ID', '1541631057718411284'))
+TICKET_LOG_ID = int(os.getenv('TICKET_LOG_ID', '1541537942416400595'))
+STAFF_ROLE_IDS = tuple(int(x.strip()) for x in os.getenv('STAFF_ROLE_IDS', '1541640875887697970').split(',') if x.strip())
+DATA_DIR = Path(os.getenv('DATA_DIR') or os.getenv('RAILWAY_VOLUME_MOUNT_PATH') or str(BASE / 'data'))

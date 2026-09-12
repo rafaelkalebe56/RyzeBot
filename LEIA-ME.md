@@ -1,10 +1,10 @@
-# RyzeBot — primeira versão
+# RyzeBot
 
 Bot exclusivo do RyzeMC. Ao entrar uma pessoa, atribui Membro, envia boas-vindas no canal com menção real, cartão personalizado e botão de regras, e tenta enviar uma DM. Contas de bots recebem apenas o cargo de bot. Os emojis usados pertencem à aplicação RyzeBot: use o token dessa mesma aplicação.
 
 ## Configuração no Discord
 
-1. No Developer Portal, abra o RyzeBot, entre em **Bot** e ative **Server Members Intent**. Message Content Intent não é necessário.
+1. No Developer Portal, abra o RyzeBot, entre em **Bot** e ative **Server Members Intent**. Para os tickets, ative também **Message Content Intent** e siga [TICKETS.md](TICKETS.md).
 2. Instale a aplicação no servidor com os escopos **bot** e **applications.commands**. Permissões: **Ver canais**, **Enviar mensagens**, **Anexar arquivos** e **Gerenciar cargos**.
 3. Na lista de cargos do servidor, coloque o cargo do RyzeBot **acima de Membro e do cargo de bot**. Garanta as permissões também no canal de boas-vindas.
 4. Os IDs já estão preenchidos. Os links de regras usam o canal `1532183953489006786`.

@@ -14,11 +14,20 @@ class RyzeBot(discord.Client):
     def __init__(self):
         intents = discord.Intents.default()
         intents.members = True
-        super().__init__(intents=intents, allowed_mentions=discord.AllowedMentions.none())
+        intents.message_content = c.TICKETS_ENABLED
+        super().__init__(intents=intents, allowed_mentions=discord.AllowedMentions.none(), max_ratelimit_timeout=30.0)
         self.tree = app_commands.CommandTree(self)
         self.card_slots = asyncio.Semaphore(3)
+        self.tickets = None
 
     async def setup_hook(self):
+        if c.TICKETS_ENABLED:
+            if os.getenv('RAILWAY_ENVIRONMENT_ID') and not os.getenv('RAILWAY_VOLUME_MOUNT_PATH'):
+                log.error('Tickets desativados: adicione um volume persistente ao serviço na Railway.')
+            else:
+                from tickets import Tickets
+                self.tickets = Tickets(self)
+                self.tickets.register()
         # Guild registration makes these commands available in the configured server.
         await self.tree.sync(guild=discord.Object(id=c.GUILD_ID))
         # This dedicated bot has no global commands (removes old converter commands).
@@ -30,6 +39,8 @@ class RyzeBot(discord.Client):
         if guild is None:
             log.error('Adicione este bot ao servidor configurado em GUILD_ID.')
             return
+        if self.tickets:
+            self.tickets.start()
         for role_id in (c.MEMBER_ROLE_ID, c.BOT_ROLE_ID):
             role = guild.get_role(role_id)
             if role is None or role.managed or role >= guild.me.top_role or not guild.me.guild_permissions.manage_roles:
@@ -105,8 +116,28 @@ class RyzeBot(discord.Client):
             if isinstance(result, Exception):
                 log.error('Falha em uma tarefa de entrada: %s', type(result).__name__)
 
+    async def on_message(self, message):
+        if self.tickets:
+            await self.tickets.on_message(message)
+
+    async def close(self):
+        if self.tickets:
+            await self.tickets.stop()
+            self.tickets = None
+        await super().close()
+
 
 bot = RyzeBot()
+
+
+@bot.tree.command(name='painel_tickets', description='Publica ou atualiza o painel oficial de tickets.', guild=discord.Object(id=c.GUILD_ID))
+@app_commands.default_permissions(manage_guild=True)
+@app_commands.checks.has_permissions(manage_guild=True)
+async def ticket_panel(interaction: discord.Interaction):
+    if not bot.tickets:
+        await interaction.response.send_message('Tickets ainda desativados. Configure o volume, Message Content Intent e TICKETS_ENABLED=true conforme TICKETS.md.', ephemeral=True)
+        return
+    await bot.tickets.publish_panel(interaction)
 
 
 @bot.tree.command(name='previa', description='Mostra suas boas-vindas só para você, sem atribuir cargos.', guild=discord.Object(id=c.GUILD_ID))
@@ -125,7 +156,7 @@ async def preview(interaction: discord.Interaction, dm: bool = False):
 
 @bot.tree.error
 async def command_error(interaction, error):
-    text = 'Você precisa de Gerenciar servidor para usar a prévia.' if isinstance(error, app_commands.MissingPermissions) else 'Não consegui montar a prévia. Confira os registros do bot.'
+    text = 'Você precisa de Gerenciar servidor para usar este comando.' if isinstance(error, app_commands.MissingPermissions) else 'Não consegui concluir o comando. Confira os registros do bot.'
     if not isinstance(error, app_commands.MissingPermissions):
         log.error('Erro na prévia: %s', type(error).__name__)
     if interaction.response.is_done():
@@ -144,6 +175,6 @@ if __name__ == '__main__':
     except discord.LoginFailure:
         raise SystemExit('Token inválido: atualize DISCORD_TOKEN.')
     except discord.PrivilegedIntentsRequired:
-        raise SystemExit('Ative Server Members Intent na seção Bot do Developer Portal.')
+        raise SystemExit('Ative Server Members Intent e, se os tickets estiverem habilitados, Message Content Intent na seção Bot do Developer Portal.')
     except discord.Forbidden:
         raise SystemExit('Sem acesso para registrar comandos: confira GUILD_ID e instale com bot e applications.commands.')
