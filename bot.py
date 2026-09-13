@@ -6,6 +6,7 @@ from discord import app_commands
 import config as c
 from cards import make_card
 from messages import welcome_view
+from presence import Presence, PresencePanel
 
 log = logging.getLogger('ryzebot')
 
@@ -19,8 +20,10 @@ class RyzeBot(discord.Client):
         self.tree = app_commands.CommandTree(self)
         self.card_slots = asyncio.Semaphore(3)
         self.tickets = None
+        self.presence_editor = None
 
     async def setup_hook(self):
+        self.presence_editor = Presence(self)
         if os.getenv('RAILWAY_ENVIRONMENT_ID') and not os.getenv('RAILWAY_VOLUME_MOUNT_PATH'):
             log.error('Tickets indisponíveis: adicione um volume persistente ao serviço na Railway.')
         else:
@@ -34,6 +37,11 @@ class RyzeBot(discord.Client):
 
     async def on_ready(self):
         log.info('RyzeBot conectado: %s', self.user)
+        if self.presence_editor:
+            try:
+                await self.presence_editor.restore()
+            except Exception:
+                log.exception('Não consegui restaurar a presença; os demais serviços continuam iniciando.')
         guild = self.get_guild(c.GUILD_ID)
         if guild is None:
             log.error('Adicione este bot ao servidor configurado em GUILD_ID.')
@@ -137,25 +145,18 @@ class RyzeBot(discord.Client):
 bot = RyzeBot()
 
 
-@bot.tree.command(name='previa', description='Mostra suas boas-vindas só para você, sem atribuir cargos.', guild=discord.Object(id=c.GUILD_ID))
-@app_commands.default_permissions(manage_guild=True)
-@app_commands.checks.has_permissions(manage_guild=True)
-@app_commands.describe(dm='Mostrar o modelo da mensagem privada.')
-async def preview(interaction: discord.Interaction, dm: bool = False):
-    await interaction.response.defer(ephemeral=True)
-    if dm:
-        await interaction.followup.send(view=welcome_view(interaction.user, with_image=False, dm=True), ephemeral=True)
-    else:
-        card = await bot.card(interaction.user)
-        await interaction.followup.send(view=welcome_view(interaction.user), file=discord.File(card, filename='boas-vindas.png'),
-                                        ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+@bot.tree.command(name='presenca', description='Configura o pensamento exibido no perfil do RyzeBot.', guild=discord.Object(id=c.GUILD_ID))
+@app_commands.default_permissions(administrator=True)
+@app_commands.checks.has_permissions(administrator=True)
+async def presence_command(interaction: discord.Interaction):
+    await interaction.response.send_message(view=PresencePanel(bot.presence_editor), ephemeral=True)
 
 
 @bot.tree.error
 async def command_error(interaction, error):
-    text = 'Você precisa de Gerenciar servidor para usar este comando.' if isinstance(error, app_commands.MissingPermissions) else 'Não consegui concluir o comando. Confira os registros do bot.'
+    text = 'Você precisa ser administrador para usar este comando.' if isinstance(error, app_commands.MissingPermissions) else 'Não consegui concluir o comando. Confira os registros do bot.'
     if not isinstance(error, app_commands.MissingPermissions):
-        log.error('Erro na prévia: %s', type(error).__name__)
+        log.error('Erro no comando: %s', type(error).__name__)
     if interaction.response.is_done():
         await interaction.followup.send(text, ephemeral=True)
     else:

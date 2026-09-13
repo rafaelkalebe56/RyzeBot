@@ -58,7 +58,10 @@ class CategorySelect(discord.ui.Select):
     async def callback(self, interaction):
         if interaction.guild_id != c.GUILD_ID or interaction.channel_id != c.TICKET_PANEL_ID:
             return await reply(interaction, 'Use o painel oficial do RyzeMC.')
-        if self.service.store.active(c.GUILD_ID, interaction.user.id):
+        current = self.service.store.active(c.GUILD_ID, interaction.user.id)
+        if current and current['state']=='creating':
+            return await reply(interaction,self.service.creation_wait_message())
+        if current:
             return await reply(interaction, 'Você já tem um ticket em andamento. Aguarde o encerramento antes de abrir outro.')
         await interaction.response.send_modal(TicketForm(self.service, self.values[0]))
 

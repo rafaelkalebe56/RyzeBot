@@ -4,12 +4,20 @@ import logging
 import re
 import sqlite3
 import unicodedata
+import time
+import math
 from collections import defaultdict
 import discord
 import config as c
 from ticket_data import Store, CATEGORIES, now
 from ticket_views import Panel, TicketView, RatingView, LogView, safe, reply, reduced_staff, REDUCED_NOW
 from transcripts import export_html
+
+
+class CreationDelayed(Exception):
+    def __init__(self, until):
+        self.until = until
+        super().__init__(f'Criação em espera até {until}')
 
 
 class Tickets:
@@ -22,6 +30,7 @@ class Tickets:
         self.locks = defaultdict(asyncio.Lock)
         self.users = defaultdict(asyncio.Lock)
         self.panel_lock = asyncio.Lock()
+        self.creation_lock = asyncio.Lock()
         self.worker = None
         self.renames = {}
         self.pending_refresh = {t['id'] for t in self.store.rows() if t['state'] in ('open','claimed','closed')}
@@ -36,6 +45,12 @@ class Tickets:
 
     def transcript_path(self, ticket_id):
         return self.folder / 'transcripts' / f'ticket-{int(ticket_id):04d}.html'
+
+    def creation_wait_message(self):
+        until = float(self.store.setting('creation_retry_at') or 0)
+        if time.time() < until:
+            return f'O Discord limitou temporariamente a criação de tickets. Seu pedido foi salvo e tentarei novamente <t:{math.ceil(until)}:R>. Não precisa preencher outro formulário.'
+        return 'Seu pedido já está na fila de criação. Vou recuperar o ticket automaticamente; não precisa preencher outro formulário.'
 
     def channel_name(self, ticket):
         name = unicodedata.normalize('NFKD',ticket['owner_name']).encode('ascii','ignore').decode().lower()
@@ -139,6 +154,8 @@ class Tickets:
         async with self.users[interaction.user.id]:
             current = self.store.active(c.GUILD_ID,interaction.user.id)
             if current:
+                if current['state']=='creating':
+                    return await reply(interaction,self.creation_wait_message())
                 return await reply(interaction,f"Você já tem um atendimento em andamento{': <#'+str(current['channel_id'])+'>' if current['channel_id'] else '.'}")
             try:
                 await self.preflight(interaction.guild)
@@ -150,11 +167,27 @@ class Tickets:
                 ticket = self.store.get(ticket['id'])
                 notice = f'\n{REDUCED_NOW}' if reduced_staff() else ''
                 await reply(interaction,f"Seu ticket foi criado: <#{ticket['channel_id']}>{notice}")
+            except CreationDelayed as error:
+                await reply(interaction,self.creation_wait_message())
             except Exception:
                 self.log.exception('Criação pendente: ticket %s',ticket['id'])
                 await reply(interaction,'A criação ficou pendente. Vou tentar recuperar o ticket automaticamente; não é necessário enviar outro formulário.')
 
     async def finish_create(self, ticket, guild, owner=None):
+        # The cooldown is persisted so a deploy cannot reset Discord's deadline.
+        async with self.creation_lock:
+            until = float(self.store.setting('creation_retry_at') or 0)
+            if time.time() < until:
+                raise CreationDelayed(until)
+            try:
+                await self._finish_create(ticket,guild,owner)
+            except discord.RateLimited as error:
+                until = time.time() + math.ceil(error.retry_after) + 1
+                self.store.setting('creation_retry_at',until)
+                self.log.warning('Criação pausada por limite do Discord por %.0f segundos; ticket %s salvo na fila.',error.retry_after,ticket['id'])
+                raise CreationDelayed(until) from error
+
+    async def _finish_create(self, ticket, guild, owner=None):
         marker = f"RyzeBot ticket:{ticket['id']} owner:{ticket['owner_id']}"
         channel = guild.get_channel(ticket['channel_id']) if ticket['channel_id'] else None
         if channel is None:
@@ -339,6 +372,8 @@ class Tickets:
         for ticket in self.store.rows():
             try:
                 if ticket['state']=='creating':
+                    if time.time() < float(self.store.setting('creation_retry_at') or 0):
+                        continue
                     async with self.users[ticket['owner_id']]:
                         fresh=self.store.get(ticket['id'])
                         if fresh['state']=='creating': await self.finish_create(fresh,guild)
@@ -357,6 +392,8 @@ class Tickets:
                         async with self.locks[ticket['id']]:
                             await self.refresh(self.store.get(ticket['id']))
                     self.schedule_name(ticket['id'])
+            except CreationDelayed:
+                pass
             except discord.NotFound:
                 # A manually removed channel must not permanently block new tickets.
                 try: await guild.fetch_channel(ticket['channel_id'])

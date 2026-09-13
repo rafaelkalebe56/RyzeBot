@@ -60,3 +60,10 @@ Um painel já existente é preservado sem edição automática, conforme definid
 Verificação automatizada local: `python -m unittest discover -s tests -v`. Os testes usam Discord simulado; a conferência acima valida o funcionamento no servidor real.
 
 Referências: [Volumes da Railway](https://docs.railway.com/volumes), [Interações do discord.py](https://discordpy.readthedocs.io/en/stable/interactions/api.html).
+
+
+## Limite temporário de criação do Discord
+
+Quando a API retorna `RateLimited`, o bot salva o prazo `retry_after` no banco e mantém o formulário na fila. Novos pedidos podem entrar na fila, limitados a um por pessoa; a criação ocorre em sequência. O bot não tenta novamente antes do prazo, mesmo após deploy. Após o prazo, a recuperação automática retoma os pedidos (normalmente no próximo ciclo de 60 segundos).
+
+O membro recebe uma mensagem com o horário relativo da próxima tentativa. Consultar novamente pelo painel informa a espera sem pedir outro formulário. O bot não pode retirar o bloqueio imposto pelo Discord; o prazo pode ser renovado se a API devolver outro limite. O erro de 30333,06 segundos corresponde a aproximadamente 8h25 de espera a partir daquele registro, não a uma espera fixa para todos os tickets.
