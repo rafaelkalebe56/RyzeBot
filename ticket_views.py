@@ -2,8 +2,15 @@ import discord
 import config as c
 from ticket_data import CATEGORIES, ASSUME, END, STAR
 import json
+from datetime import datetime, timezone, timedelta
 
 REDUCED_STAFF_NOTICE = '-# 🕒 Das 12h às 13h e das 23h às 8h (horário de Brasília), a equipe estará reduzida e o atendimento poderá demorar mais que o normal.'
+REDUCED_NOW = '🕒 Lembre-se: neste momento a equipe está reduzida e o atendimento pode demorar mais.'
+
+
+def reduced_staff(at=None):
+    hour = (at or datetime.now(timezone.utc)).astimezone(timezone(timedelta(hours=-3))).hour
+    return hour < 8 or hour == 12 or hour >= 23
 
 
 def safe(text, limit=450):
@@ -27,10 +34,11 @@ class TicketForm(discord.ui.Modal):
     def __init__(self, service, category):
         super().__init__(title=CATEGORIES[category][0], timeout=600)
         self.service, self.category, self.fields = service, category, []
-        for question in CATEGORIES[category][3]:
+        for index, question in enumerate(CATEGORIES[category][3]):
             field = discord.ui.TextInput(style=discord.TextStyle.paragraph, min_length=1, max_length=700, required=True)
             self.fields.append(field)
-            self.add_item(discord.ui.Label(text=question, component=field))
+            self.add_item(discord.ui.Label(text=question, component=field,
+                                          description=REDUCED_NOW if index==0 and reduced_staff() else None))
 
     async def on_submit(self, interaction):
         await interaction.response.defer(ephemeral=True, thinking=True)
@@ -82,9 +90,16 @@ class Action(discord.ui.Button):
         if not ticket or ticket['guild_id'] != interaction.guild_id or ticket['state'] not in ('open','claimed','closing'):
             return await reply(interaction, 'Este ticket não está aberto.')
         if self.action == 'claim':
+            if ticket['owner_id'] == interaction.user.id:
+                return await reply(interaction, 'Você é o autor deste ticket. Outro membro da equipe precisa assumir o atendimento.')
             await interaction.response.defer(ephemeral=True)
             won = await self.service.claim(ticket['id'], interaction.user)
-            await reply(interaction, 'Você assumiu o atendimento.' if won else 'Este atendimento já foi assumido ou está sendo encerrado.')
+            if won:
+                await reply(interaction, 'Você assumiu o atendimento.')
+            else:
+                current = self.service.store.get(ticket['id'])
+                text = f"Este atendimento já foi assumido por <@{current['assignee_id']}>." if current['assignee_id'] else 'Não foi possível assumir: o ticket está sendo encerrado ou não está disponível.'
+                await reply(interaction, text)
         else:
             await interaction.response.send_modal(CloseForm(self.service, ticket['id']))
 
@@ -119,11 +134,11 @@ class LogView(discord.ui.LayoutView):
     def __init__(self, ticket, kind='closed', filename=None):
         super().__init__(timeout=None)
         title, emoji, _, _ = CATEGORIES[ticket['category']]
-        attendant = ticket['assignee_id'] or ticket['closed_by']
+        attendant = f"<@{ticket['assignee_id']}>" if ticket['assignee_id'] else 'Não assumido'
         heading = f'{END} Atendimento encerrado' if kind=='closed' else f'{STAR} Avaliação recebida' if kind=='rating' else '📭 Avaliação não entregue'
         items = [discord.ui.TextDisplay(f"### {heading}\n**Ticket #{ticket['id']:04d}** • {emoji} {title}"),
                  discord.ui.Separator(),
-                 discord.ui.TextDisplay(f"**Autor:** <@{ticket['owner_id']}>\n**Atendente:** <@{attendant}>\n**Canal arquivado:** <#{ticket['channel_id']}>")]
+                 discord.ui.TextDisplay(f"**Autor:** <@{ticket['owner_id']}>\n**Atendente:** {attendant}\n**Canal arquivado:** <#{ticket['channel_id']}>")]
         if kind=='closed':
             items.append(discord.ui.TextDisplay(f"**Encerrado por:** <@{ticket['closed_by']}>\n**Motivo:** {safe(ticket['reason'],900)}"))
             if filename:
@@ -214,8 +229,8 @@ class RatingView(Layout):
         self.service = service
         items = []
         if ticket:
-            attendant = f"<@{ticket['assignee_id'] or ticket['closed_by']}>"
-            items.append(discord.ui.TextDisplay(f"### {STAR} Como foi o seu atendimento?\nSua conversa com {attendant} foi encerrada. Avalie o atendimento:\n**Ticket:** #{ticket['id']:04d} • {CATEGORIES[ticket['category']][0]}\n**Motivo:** {safe(ticket['reason'])}"))
+            description = f"Sua conversa com <@{ticket['assignee_id']}> foi encerrada." if ticket['assignee_id'] else 'Seu ticket foi encerrado sem um atendente assumir.'
+            items.append(discord.ui.TextDisplay(f"### {STAR} Como foi o seu atendimento?\n{description} Avalie o atendimento:\n**Ticket:** #{ticket['id']:04d} • {CATEGORIES[ticket['category']][0]}\n**Motivo:** {safe(ticket['reason'])}"))
         if not ticket or ticket['rating'] is None:
             items.append(discord.ui.ActionRow(*(RatingButton(service,n) for n in range(1,6))))
         else:

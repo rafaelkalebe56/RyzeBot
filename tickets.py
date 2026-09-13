@@ -8,7 +8,7 @@ from collections import defaultdict
 import discord
 import config as c
 from ticket_data import Store, CATEGORIES, now
-from ticket_views import Panel, TicketView, RatingView, LogView, safe, reply
+from ticket_views import Panel, TicketView, RatingView, LogView, safe, reply, reduced_staff, REDUCED_NOW
 from transcripts import export_html
 
 
@@ -148,7 +148,8 @@ class Tickets:
             try:
                 await self.finish_create(ticket, interaction.guild, interaction.user)
                 ticket = self.store.get(ticket['id'])
-                await reply(interaction,f"Seu ticket foi criado: <#{ticket['channel_id']}>")
+                notice = f'\n{REDUCED_NOW}' if reduced_staff() else ''
+                await reply(interaction,f"Seu ticket foi criado: <#{ticket['channel_id']}>{notice}")
             except Exception:
                 self.log.exception('Criação pendente: ticket %s',ticket['id'])
                 await reply(interaction,'A criação ficou pendente. Vou tentar recuperar o ticket automaticamente; não é necessário enviar outro formulário.')
@@ -222,6 +223,13 @@ class Tickets:
                 return False
             if not self.store.claim(ticket_id,staff.id):
                 return False
+            try:
+                guild=self.bot.get_guild(ticket['guild_id'])
+                channel=await self.channel(guild,ticket['channel_id'])
+                await channel.send(embed=discord.Embed(description=f'<@{staff.id}> assumiu o ticket.',colour=c.CYAN),
+                                   allowed_mentions=discord.AllowedMentions.none())
+            except (discord.HTTPException, discord.RateLimited):
+                self.log.exception('Atendimento assumido, mas não consegui enviar o aviso no canal')
             try:
                 await self.refresh(self.store.get(ticket_id))
             except (discord.HTTPException, discord.RateLimited):

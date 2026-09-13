@@ -9,7 +9,7 @@ from unittest.mock import AsyncMock, Mock, patch
 import discord
 import config as c
 from ticket_data import Store,CATEGORIES
-from ticket_views import Panel,TicketView,RatingView,TicketForm,RatingForm,TranscriptButton,LogView,REDUCED_STAFF_NOTICE
+from ticket_views import Panel,TicketView,RatingView,TicketForm,RatingForm,TranscriptButton,LogView,REDUCED_STAFF_NOTICE,reduced_staff,REDUCED_NOW,Action
 from tickets import Tickets
 from transcripts import message_html,export_html,markdown,component_html,media_url
 
@@ -149,12 +149,43 @@ class TicketTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_claim_race_and_author_cannot_claim(self):
         t=self.ticket(); self.s.refresh=AsyncMock()
+        channel=Mock(send=AsyncMock());self.s.channel=AsyncMock(return_value=channel)
         other=Mock(spec=discord.Member,id=345,bot=False,roles=[self.role],guild=self.guild)
         result=await asyncio.gather(self.s.claim(t['id'],self.staff),self.s.claim(t['id'],other))
         self.assertEqual(sum(result),1)
+        channel.send.assert_awaited_once()
+        self.assertEqual(channel.send.call_args.kwargs['embed'].description,'<@234> assumiu o ticket.')
         self.s.store.update(t['id'],state='open',assignee_id=None)
         self.owner.roles=[self.role]
         self.assertFalse(await self.s.claim(t['id'],self.owner))
+
+    async def test_unclaimed_ticket_and_owner_click_are_not_reported_as_claimed(self):
+        t=self.ticket()
+        rendered=json.dumps(TicketView(self.s,t).to_components(),ensure_ascii=False)
+        self.assertIn('Aguardando atendimento',rendered)
+        self.assertIsNone(t['assignee_id'])
+        self.owner.roles=[self.role]
+        i=Mock(user=self.owner,channel_id=100,guild_id=c.GUILD_ID)
+        i.response.is_done.return_value=False;i.response.send_message=AsyncMock()
+        await Action(self.s,'claim').callback(i)
+        self.assertIn('Você é o autor',i.response.send_message.call_args.args[0])
+        self.assertEqual(self.s.store.get(t['id'])['state'],'open')
+        t.update(state='closed',closed_by=234,reason='Encerrado')
+        for kind in ('closed','rating'):
+            t.update(rating=5,comment='teste')
+            rendered=json.dumps(LogView(t,kind).to_components(),ensure_ascii=False)
+            self.assertIn('**Atendente:** Não assumido',rendered)
+
+    async def test_reduced_staff_boundaries_and_modal_warning(self):
+        from datetime import timedelta
+        local=timezone(timedelta(hours=-3))
+        for hour,minute,expected in [(7,59,True),(8,0,False),(11,59,False),(12,0,True),(12,59,True),(13,0,False),(22,59,False),(23,0,True),(0,0,True)]:
+            self.assertEqual(reduced_staff(datetime(2026,9,12,hour,minute,tzinfo=local)),expected)
+        for reduced in (True,False):
+            with patch('ticket_views.reduced_staff',return_value=reduced):
+                form=TicketForm(self.s,'denuncia').to_dict()
+                self.assertEqual(len(form['components']),5)
+                self.assertEqual(form['components'][0].get('description'),REDUCED_NOW if reduced else None)
 
     async def test_auto_claim_only_staff_messages(self):
         t=self.ticket();self.s.claim=AsyncMock()

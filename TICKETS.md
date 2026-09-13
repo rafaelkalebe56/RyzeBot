@@ -27,10 +27,12 @@ Podem ser alterados pelas variáveis de `.env.example`. Vários cargos da equipe
 
 - Painel em Components V2, destaque ciano, banner e seleção de Denunciar, Dúvidas, Parceria, Reportar bug, Seja um criador ou Seja um apoiador. Cada opção abre seu formulário.
 - O painel e a abertura do ticket informam que, das **12h às 13h** e das **23h às 8h**, no horário de Brasília, a equipe estará reduzida e o atendimento poderá demorar mais. O aviso é informativo e não bloqueia a abertura de tickets.
+- Durante esses horários, o primeiro campo do formulário também mostra “Lembre-se: neste momento a equipe está reduzida e o atendimento pode demorar mais”, antes de enviar o modal. A confirmação de abertura repete o aviso se o horário continuar reduzido.
 - Registros de encerramento, avaliações e falhas de DM usam Components V2 com destaque ciano. O HTML aparece como arquivo dentro do registro de encerramento.
 - Um ticket ativo por pessoa. Autor e equipe configurada têm acesso. O bot menciona o autor na mensagem inicial e avisa a equipe em outra mensagem.
 - Nome com estado, categoria e nick: `🟡・apoiador・rafa`, depois `🟢・apoiador・rafa` e `🔴・apoiador・rafa`. Caracteres incompatíveis do nick são normalizados.
 - Somente a equipe assume ou encerra. O primeiro clique em Assumir ou a primeira mensagem de um atendente assume o ticket. O autor não assume seu próprio atendimento, mesmo que seja da equipe.
+- Ao assumir por qualquer um desses caminhos, o bot publica um embed ciano com a menção “@atendente assumiu o ticket”. Quem apenas encerra não é identificado como atendente nos registros: sem responsável, o registro informa “Não assumido”.
 - Encerrar pede motivo e confirmação. O bot bloqueia novas mensagens, gera HTML, envia aos registros e move o canal para os arquivados. O autor perde acesso; a equipe pode ler o canal arquivado. Administradores e dono do servidor mantêm os acessos inerentes ao Discord.
 - Na DM, o autor recebe cinco botões, com a estrela própria e notas de 1 a 5. Cada botão abre um comentário obrigatório. Cada atendimento aceita uma avaliação, enviada aos registros. Um botão do Discord comporta um emoji próprio; por isso a nota é o número ao lado da estrela.
 - Ver transcript entrega um arquivo HTML para baixar e abrir no navegador. Só o autor pode solicitar essa cópia pela DM. O acesso ao canal arquivado permanece restrito à equipe.
