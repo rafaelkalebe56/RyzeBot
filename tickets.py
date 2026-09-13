@@ -26,6 +26,11 @@ class Tickets:
         self.log = logging.getLogger('ryzebot.tickets')
         self.folder = folder or c.DATA_DIR
         self.store = Store(self.folder)
+        if self.store.setting('creation_cooldown_version') != '2':
+            # Old deadlines can originate from the available-token bug. Revalidate
+            # once through the normal HTTP limiter; never discard a new confirmed wait.
+            self.store.setting('creation_retry_at',0)
+            self.store.setting('creation_cooldown_version','2')
         (self.folder / 'transcripts').mkdir(exist_ok=True)
         self.locks = defaultdict(asyncio.Lock)
         self.users = defaultdict(asyncio.Lock)

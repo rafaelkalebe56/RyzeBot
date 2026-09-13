@@ -7,16 +7,19 @@ import config as c
 from cards import make_card
 from messages import welcome_view
 from presence import Presence, PresencePanel
+from discord_rate_limits import install as install_rate_limit_fix, trace_config
 
 log = logging.getLogger('ryzebot')
 
 
 class RyzeBot(discord.Client):
     def __init__(self):
+        install_rate_limit_fix()
         intents = discord.Intents.default()
         intents.members = True
         intents.message_content = True
-        super().__init__(intents=intents, allowed_mentions=discord.AllowedMentions.none(), max_ratelimit_timeout=30.0)
+        super().__init__(intents=intents, allowed_mentions=discord.AllowedMentions.none(), max_ratelimit_timeout=30.0,
+                         http_trace=trace_config())
         self.tree = app_commands.CommandTree(self)
         self.card_slots = asyncio.Semaphore(3)
         self.tickets = None

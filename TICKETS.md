@@ -67,3 +67,9 @@ Referências: [Volumes da Railway](https://docs.railway.com/volumes), [Interaç�
 Quando a API retorna `RateLimited`, o bot salva o prazo `retry_after` no banco e mantém o formulário na fila. Novos pedidos podem entrar na fila, limitados a um por pessoa; a criação ocorre em sequência. O bot não tenta novamente antes do prazo, mesmo após deploy. Após o prazo, a recuperação automática retoma os pedidos (normalmente no próximo ciclo de 60 segundos).
 
 O membro recebe uma mensagem com o horário relativo da próxima tentativa. Consultar novamente pelo painel informa a espera sem pedir outro formulário. O bot não pode retirar o bloqueio imposto pelo Discord; o prazo pode ser renovado se a API devolver outro limite. O erro de 30333,06 segundos corresponde a aproximadamente 8h25 de espera a partir daquele registro, não a uma espera fixa para todos os tickets.
+
+### Correção da espera indevida
+
+Em discord.py 2.7.1, `Ratelimit.acquire` verifica o tamanho da janela antes de verificar se ainda existem requisições disponíveis. Com `max_ratelimit_timeout=30`, isso pode produzir `RateLimited` localmente mesmo com saldo positivo. `discord_rate_limits.py` corrige apenas a reserva de tokens disponíveis; quando o saldo acaba, o tratamento original e as respostas HTTP 429 continuam sendo respeitados. A dependência está fixada em 2.7.1; ao atualizar, revise essa compatibilidade.
+
+No primeiro início após essa correção, o prazo antigo é invalidado uma única vez para revalidar o pedido pelo limitador HTTP normal. Prazos novos continuam persistidos. O log `ryzebot.http` mostra o código da resposta de criação e os cabeçalhos de limite/restantes/tempo, sem registrar token ou conteúdo do ticket. Os registros antigos, por si só, não contêm o saldo disponível e não comprovam esgotamento real no Discord.
