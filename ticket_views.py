@@ -3,6 +3,8 @@ import config as c
 from ticket_data import CATEGORIES, ASSUME, END, STAR
 import json
 
+REDUCED_STAFF_NOTICE = '-# 🕒 Das 12h às 13h e das 23h às 8h (horário de Brasília), a equipe estará reduzida e o atendimento poderá demorar mais que o normal.'
+
 
 def safe(text, limit=450):
     return discord.utils.escape_mentions(discord.utils.escape_markdown(str(text)))[:limit]
@@ -62,6 +64,7 @@ class Panel(Layout):
             discord.ui.TextDisplay('### Como podemos ajudar?\nEscolha uma categoria abaixo e preencha o formulário. Depois, abriremos um ticket privado para você conversar com a equipe.'),
             discord.ui.Separator(), discord.ui.ActionRow(CategorySelect(service)),
             discord.ui.TextDisplay('-# Envie provas e arquivos dentro do ticket, se necessário.'), accent_colour=c.CYAN))
+        self.children[0].add_item(discord.ui.TextDisplay(REDUCED_STAFF_NOTICE))
 
 
 class Action(discord.ui.Button):
@@ -106,8 +109,31 @@ class TicketView(Layout):
             items.append(discord.ui.TextDisplay(f"**Motivo do encerramento:** {safe(ticket['reason'])}\n-# Arquivado. Visível somente para a equipe."))
         else:
             items.append(discord.ui.ActionRow(Action(service,'claim', ticket['state']!='open'), Action(service,'close')))
+            items.append(discord.ui.TextDisplay(REDUCED_STAFF_NOTICE))
             items.append(discord.ui.TextDisplay('-# Atendimento privado para você e a equipe. Respostas completas ficam no histórico HTML.'))
         self.add_item(discord.ui.Container(*items, accent_colour=c.CYAN))
+
+
+class LogView(discord.ui.LayoutView):
+    """Staff-facing Components V2 records, including the HTML file component."""
+    def __init__(self, ticket, kind='closed', filename=None):
+        super().__init__(timeout=None)
+        title, emoji, _, _ = CATEGORIES[ticket['category']]
+        attendant = ticket['assignee_id'] or ticket['closed_by']
+        heading = f'{END} Atendimento encerrado' if kind=='closed' else f'{STAR} Avaliação recebida' if kind=='rating' else '📭 Avaliação não entregue'
+        items = [discord.ui.TextDisplay(f"### {heading}\n**Ticket #{ticket['id']:04d}** • {emoji} {title}"),
+                 discord.ui.Separator(),
+                 discord.ui.TextDisplay(f"**Autor:** <@{ticket['owner_id']}>\n**Atendente:** <@{attendant}>\n**Canal arquivado:** <#{ticket['channel_id']}>")]
+        if kind=='closed':
+            items.append(discord.ui.TextDisplay(f"**Encerrado por:** <@{ticket['closed_by']}>\n**Motivo:** {safe(ticket['reason'],900)}"))
+            if filename:
+                items.extend([discord.ui.Separator(),discord.ui.File(f'attachment://{filename}')])
+        elif kind=='rating':
+            items.append(discord.ui.TextDisplay(f"**Nota:** {STAR * ticket['rating']} **({ticket['rating']}/5)**\n**Comentário:**\n{safe(ticket['comment'],1800)}"))
+        else:
+            items.append(discord.ui.TextDisplay('Não consegui enviar a avaliação porque a DM do membro está bloqueada. O ticket permanece arquivado.'))
+        items.append(discord.ui.TextDisplay('-# Registro reservado à equipe do RyzeMC.'))
+        self.add_item(discord.ui.Container(*items,accent_colour=c.CYAN))
 
 
 class CloseForm(discord.ui.Modal):

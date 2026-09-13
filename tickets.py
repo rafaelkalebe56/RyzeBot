@@ -8,7 +8,7 @@ from collections import defaultdict
 import discord
 import config as c
 from ticket_data import Store, CATEGORIES, now
-from ticket_views import Panel, TicketView, RatingView, safe, reply
+from ticket_views import Panel, TicketView, RatingView, LogView, safe, reply
 from transcripts import export_html
 
 
@@ -84,32 +84,52 @@ class Tickets:
         if logs.permissions_for(guild.default_role).view_channel:
             raise ValueError('O canal de registros precisa ser privado para a equipe')
 
-    async def publish_panel(self, interaction):
-        await interaction.response.defer(ephemeral=True)
+    def is_panel(self, message):
+        def matches(components):
+            return any(item.get('custom_id') == 'ryze:tickets:category:v1'
+                       or matches(item.get('components', [])) for item in components)
+        return message.author.id == self.bot.user.id and matches([x.to_dict() for x in message.components])
+
+    async def ensure_panel(self):
+        guild = self.bot.get_guild(c.GUILD_ID)
+        if guild is None:
+            return
+        async with self.panel_lock:
+            channel = await self.channel(guild, c.TICKET_PANEL_ID)
+            permissions = channel.permissions_for(guild.me)
+            if not (permissions.view_channel and permissions.read_message_history):
+                raise ValueError('Preciso ver o canal e ler o histórico para localizar o painel sem duplicá-lo')
+            saved = self.store.setting('panel_message')
+            if saved:
+                try:
+                    message = await channel.fetch_message(int(saved))
+                    if self.is_panel(message):
+                        return
+                except discord.NotFound:
+                    pass
+            # Search all history when the saved ID is absent/stale, including after a crash.
+            async for message in channel.history(limit=None):
+                if self.is_panel(message):
+                    self.store.setting('panel_message', message.id)
+                    return
+            attachment = discord.File(c.BASE / 'assets' / 'ticket-panel.png')
+            try:
+                message = await channel.send(view=Panel(self), file=attachment,
+                                             allowed_mentions=discord.AllowedMentions.none())
+            finally:
+                attachment.close()
+            self.store.setting('panel_message', message.id)
+            self.log.info('Painel de tickets publicado automaticamente: %s', message.id)
+
+    async def check_panel(self):
         try:
-            await self.preflight(interaction.guild)
-            async with self.panel_lock:
-                channel = await self.channel(interaction.guild,c.TICKET_PANEL_ID)
-                old = self.store.setting('panel_message')
-                if old:
-                    try:
-                        message = await channel.fetch_message(int(old))
-                        await message.edit(view=Panel(self))
-                        return await reply(interaction,f'Painel atualizado: {message.jump_url}')
-                    except discord.NotFound:
-                        pass
-                # Recover the panel if a restart happened after sending it but before saving its ID.
-                async for existing in channel.history(limit=100):
-                    if existing.author.id==self.bot.user.id and 'ryze:tickets:category:v1' in str([x.to_dict() for x in existing.components]):
-                        self.store.setting('panel_message',existing.id)
-                        await existing.edit(view=Panel(self))
-                        return await reply(interaction,f'Painel encontrado e atualizado: {existing.jump_url}')
-                message = await channel.send(view=Panel(self),file=discord.File(c.BASE/'assets'/'ticket-panel.png'),allowed_mentions=discord.AllowedMentions.none())
-                self.store.setting('panel_message',message.id)
-                await reply(interaction,f'Painel publicado: {message.jump_url}')
-        except (discord.HTTPException,ValueError) as error:
-            self.log.exception('Falha ao publicar painel')
-            await reply(interaction,f'Não foi possível publicar: {safe(error)}')
+            await self.ensure_panel()
+        except Exception:
+            self.log.exception('Não consegui conferir o painel; tentarei novamente automaticamente')
+
+    async def on_panel_delete(self, guild_id, channel_id):
+        if guild_id == c.GUILD_ID and channel_id == c.TICKET_PANEL_ID:
+            await self.check_panel()
 
     async def create(self, interaction, category, answers):
         if interaction.guild_id!=c.GUILD_ID or category not in CATEGORIES or interaction.user.bot:
@@ -253,7 +273,7 @@ class Tickets:
                 raise ValueError('HTML excede limite de envio do Discord; equipe precisa exportá-lo do volume')
             attachment=discord.File(path)
             try:
-                msg=await logs.send(f"**Ticket #{ticket['id']:04d} — encerramento**\nAutor: <@{ticket['owner_id']}>\nAtendente: <@{ticket['assignee_id'] or ticket['closed_by']}>\nEncerrado por: <@{ticket['closed_by']}>\nMotivo: {safe(ticket['reason'])}\nCanal: {channel.mention}",file=attachment,allowed_mentions=discord.AllowedMentions.none())
+                msg=await logs.send(view=LogView(ticket,filename=path.name),file=attachment,allowed_mentions=discord.AllowedMentions.none())
             finally:
                 attachment.close()
             self.store.update(ticket['id'],log_message_id=msg.id)
@@ -280,7 +300,7 @@ class Tickets:
             self.store.update(ticket['id'],dm_failed=1)
             guild=self.bot.get_guild(ticket['guild_id'])
             logs=await self.channel(guild,c.TICKET_LOG_ID)
-            await logs.send(f"Ticket #{ticket['id']:04d}: não foi possível entregar a avaliação (DM bloqueada).",allowed_mentions=discord.AllowedMentions.none())
+            await logs.send(view=LogView(ticket,kind='dm_failed'),allowed_mentions=discord.AllowedMentions.none())
         except discord.HTTPException:
             self.log.exception('Avaliação pendente de envio por DM')
 
@@ -293,7 +313,7 @@ class Tickets:
             if not ticket['rating_logged']:
                 try:
                     logs=await self.channel(guild,c.TICKET_LOG_ID)
-                    await logs.send(f"**Avaliação • Ticket #{ticket_id:04d}**\nAutor: <@{ticket['owner_id']}>\nAtendente: <@{ticket['assignee_id'] or ticket['closed_by']}>\n**Nota: {ticket['rating']}/5**\n**Comentário:** {safe(ticket['comment'],1500)}",allowed_mentions=discord.AllowedMentions.none())
+                    await logs.send(view=LogView(ticket,kind='rating'),allowed_mentions=discord.AllowedMentions.none())
                     self.store.update(ticket_id,rating_logged=1)
                 except discord.HTTPException:
                     self.log.exception('Avaliação salva, envio ao canal de registros pendente')
@@ -341,6 +361,7 @@ class Tickets:
         if self.worker and not self.worker.done(): return
         async def run():
             while not self.bot.is_closed():
+                await self.check_panel()
                 await self.recover()
                 await asyncio.sleep(60)
         self.worker=asyncio.create_task(run())

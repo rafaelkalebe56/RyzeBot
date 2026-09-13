@@ -9,9 +9,9 @@ from unittest.mock import AsyncMock, Mock, patch
 import discord
 import config as c
 from ticket_data import Store,CATEGORIES
-from ticket_views import Panel,TicketView,RatingView,TicketForm,RatingForm,TranscriptButton
+from ticket_views import Panel,TicketView,RatingView,TicketForm,RatingForm,TranscriptButton,LogView,REDUCED_STAFF_NOTICE
 from tickets import Tickets
-from transcripts import message_html,export_html
+from transcripts import message_html,export_html,markdown,component_html,media_url
 
 
 class StoreTests(unittest.TestCase):
@@ -57,6 +57,55 @@ class TicketTests(unittest.IsolatedAsyncioTestCase):
         self.s.store.update(t['id'],state='open',channel_id=100,message_id=200)
         return self.s.store.get(t['id'])
 
+    def panel_channel(self, messages):
+        channel=Mock(send=AsyncMock(),fetch_message=AsyncMock())
+        channel.permissions_for.return_value=discord.Permissions(view_channel=True,read_message_history=True)
+        async def history(**kwargs):
+            self.assertIsNone(kwargs['limit'])
+            for message in messages: yield message
+        channel.history=Mock(side_effect=history)
+        self.s.channel=AsyncMock(return_value=channel)
+        return channel
+
+    def panel_message(self, id=500):
+        return Mock(id=id,author=Mock(id=987),components=[Mock(to_dict=Mock(return_value={
+            'components':[{'components':[{'custom_id':'ryze:tickets:category:v1'}]}]}))],edit=AsyncMock())
+
+    async def test_existing_panel_is_not_edited_or_duplicated(self):
+        message=self.panel_message();channel=self.panel_channel([message])
+        await self.s.ensure_panel()
+        self.assertEqual(self.s.store.setting('panel_message'),'500')
+        channel.fetch_message.return_value=message
+        await self.s.ensure_panel()
+        channel.send.assert_not_awaited();message.edit.assert_not_awaited()
+        self.assertEqual(channel.history.call_count,1)
+
+    async def test_concurrent_missing_panel_checks_send_once(self):
+        messages=[];channel=self.panel_channel(messages)
+        async def send(**kwargs):
+            await asyncio.sleep(0)
+            message=self.panel_message();messages.append(message)
+            channel.fetch_message.return_value=message
+            return message
+        channel.send.side_effect=send
+        await asyncio.gather(self.s.ensure_panel(),self.s.on_panel_delete(c.GUILD_ID,c.TICKET_PANEL_ID))
+        channel.send.assert_awaited_once()
+
+    async def test_deleted_panel_recreated_and_read_failure_does_not_duplicate(self):
+        channel=self.panel_channel([])
+        self.s.store.setting('panel_message',400)
+        channel.fetch_message.side_effect=discord.NotFound(Mock(status=404,reason='gone'),'gone')
+        channel.send.return_value=self.panel_message()
+        await self.s.on_panel_delete(c.GUILD_ID,c.TICKET_PANEL_ID)
+        channel.send.assert_awaited_once()
+        self.assertEqual(self.s.store.setting('panel_message'),'500')
+        channel.send.reset_mock()
+        channel.fetch_message.side_effect=discord.Forbidden(Mock(status=403,reason='no access'),'no access')
+        with self.assertRaises(discord.Forbidden): await self.s.ensure_panel()
+        channel.send.assert_not_awaited()
+        await self.s.on_panel_delete(c.GUILD_ID,123)
+        channel.send.assert_not_awaited()
+
     async def test_views_and_forms_valid(self):
         for view in (Panel(self.s),TicketView(self.s),RatingView(self.s)):
             self.assertTrue(view.is_persistent())
@@ -75,6 +124,19 @@ class TicketTests(unittest.IsolatedAsyncioTestCase):
                 return sum(len(x.get('content',''))+text_size(x.get('components',[])) for x in items)
             self.assertLess(text_size(v.to_components()),4000)
         self.assertTrue(RatingForm(self.s,1,5).comment.required)
+
+    async def test_logs_use_components_and_schedule_notice(self):
+        t=self.ticket();t.update(state='closed',closed_by=234,reason='Resolvido',rating=5,comment='Ótimo '*200)
+        for kind in ('closed','rating','dm_failed'):
+            view=LogView(t,kind,filename='ticket-0001.html')
+            data=view.to_components()
+            self.assertEqual(data[0]['type'],17)
+            self.assertEqual(data[0]['accent_color'],c.CYAN)
+            self.assertLess(view.total_children_count,40)
+            if kind=='closed':
+                files=[x for x in data[0]['components'] if x['type']==13]
+                self.assertEqual(files[0]['file']['url'],'attachment://ticket-0001.html')
+        self.assertIn(REDUCED_STAFF_NOTICE,json.dumps(Panel(self.s).to_components(),ensure_ascii=False))
 
     async def test_archived_permission_isolation(self):
         permissions=self.s.overwrites(self.guild,self.owner,archived=True)
@@ -182,6 +244,23 @@ class TicketTests(unittest.IsolatedAsyncioTestCase):
 
 
 class HtmlTests(unittest.IsolatedAsyncioTestCase):
+    async def test_discord_formatting_and_safe_components(self):
+        guild=Mock();guild.get_member.return_value=Mock(display_name='Rafa')
+        rendered=markdown('**Olá** <@123> <:estrela:1548413001990799411>\n> texto\n\n`<@123>`\n\n||segredo||\n\n__sublinhado__',guild)
+        self.assertIn('<strong>Olá</strong>',rendered)
+        self.assertIn('class="mention">@Rafa',rendered)
+        self.assertIn('cdn.discordapp.com/emojis/1548413001990799411.png',rendered)
+        self.assertIn('<code>&lt;@123&gt;</code>',rendered)
+        self.assertIn('class="spoiler"',rendered)
+        self.assertIn('<u>sublinhado</u>',rendered)
+        self.assertIn('<blockquote>',rendered)
+        unsafe=markdown('<script>alert(1)</script> [x](javascript:alert(1))')
+        self.assertNotIn('<script>',unsafe);self.assertNotIn('href="javascript:',unsafe)
+        self.assertEqual(media_url('https://cdn.discordapp.com.evil.example/x.png'),'')
+        data={'type':17,'accent_color':c.CYAN,'components':[{'type':10,'content':'**teste**'}, {'type':1,'components':[{'type':2,'label':'Encerrar','style':4}]}]}
+        rendered=component_html(data)
+        self.assertIn('class="container"',rendered);self.assertIn('style-4',rendered)
+
     async def test_html_escapes_and_reads_all_messages(self):
         m=Mock(content='<script>alert(1)</script>',components=[],embeds=[],edited_at=None,
                created_at=datetime.now(timezone.utc),author=Mock(display_name='<img onerror=x>',id=123))
@@ -196,7 +275,7 @@ class HtmlTests(unittest.IsolatedAsyncioTestCase):
         ticket=dict(id=1,category='duvidas',answers=json.dumps(['hello']),owner_id=123,owner_name='Rafa',assignee_id=234,closed_by=234,closed_at='now',reason='done')
         with tempfile.TemporaryDirectory() as temp:
             path=Path(temp)/'test.html';await export_html(channel,ticket,path)
-            self.assertEqual(path.read_text(encoding='utf-8').count('<article>'),3)
+            self.assertEqual(path.read_text(encoding='utf-8').count('<article '),3)
             self.assertFalse(path.with_suffix('.tmp').exists())
 
 

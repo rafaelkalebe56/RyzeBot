@@ -14,20 +14,19 @@ class RyzeBot(discord.Client):
     def __init__(self):
         intents = discord.Intents.default()
         intents.members = True
-        intents.message_content = c.TICKETS_ENABLED
+        intents.message_content = True
         super().__init__(intents=intents, allowed_mentions=discord.AllowedMentions.none(), max_ratelimit_timeout=30.0)
         self.tree = app_commands.CommandTree(self)
         self.card_slots = asyncio.Semaphore(3)
         self.tickets = None
 
     async def setup_hook(self):
-        if c.TICKETS_ENABLED:
-            if os.getenv('RAILWAY_ENVIRONMENT_ID') and not os.getenv('RAILWAY_VOLUME_MOUNT_PATH'):
-                log.error('Tickets desativados: adicione um volume persistente ao serviço na Railway.')
-            else:
-                from tickets import Tickets
-                self.tickets = Tickets(self)
-                self.tickets.register()
+        if os.getenv('RAILWAY_ENVIRONMENT_ID') and not os.getenv('RAILWAY_VOLUME_MOUNT_PATH'):
+            log.error('Tickets indisponíveis: adicione um volume persistente ao serviço na Railway.')
+        else:
+            from tickets import Tickets
+            self.tickets = Tickets(self)
+            self.tickets.register()
         # Guild registration makes these commands available in the configured server.
         await self.tree.sync(guild=discord.Object(id=c.GUILD_ID))
         # This dedicated bot has no global commands (removes old converter commands).
@@ -120,6 +119,14 @@ class RyzeBot(discord.Client):
         if self.tickets:
             await self.tickets.on_message(message)
 
+    async def on_raw_message_delete(self, payload):
+        if self.tickets:
+            await self.tickets.on_panel_delete(payload.guild_id, payload.channel_id)
+
+    async def on_raw_bulk_message_delete(self, payload):
+        if self.tickets:
+            await self.tickets.on_panel_delete(payload.guild_id, payload.channel_id)
+
     async def close(self):
         if self.tickets:
             await self.tickets.stop()
@@ -128,16 +135,6 @@ class RyzeBot(discord.Client):
 
 
 bot = RyzeBot()
-
-
-@bot.tree.command(name='painel_tickets', description='Publica ou atualiza o painel oficial de tickets.', guild=discord.Object(id=c.GUILD_ID))
-@app_commands.default_permissions(manage_guild=True)
-@app_commands.checks.has_permissions(manage_guild=True)
-async def ticket_panel(interaction: discord.Interaction):
-    if not bot.tickets:
-        await interaction.response.send_message('Tickets ainda desativados. Configure o volume, Message Content Intent e TICKETS_ENABLED=true conforme TICKETS.md.', ephemeral=True)
-        return
-    await bot.tickets.publish_panel(interaction)
 
 
 @bot.tree.command(name='previa', description='Mostra suas boas-vindas só para você, sem atribuir cargos.', guild=discord.Object(id=c.GUILD_ID))
@@ -175,6 +172,6 @@ if __name__ == '__main__':
     except discord.LoginFailure:
         raise SystemExit('Token inválido: atualize DISCORD_TOKEN.')
     except discord.PrivilegedIntentsRequired:
-        raise SystemExit('Ative Server Members Intent e, se os tickets estiverem habilitados, Message Content Intent na seção Bot do Developer Portal.')
+        raise SystemExit('Ative Server Members Intent e Message Content Intent na seção Bot do Developer Portal.')
     except discord.Forbidden:
         raise SystemExit('Sem acesso para registrar comandos: confira GUILD_ID e instale com bot e applications.commands.')

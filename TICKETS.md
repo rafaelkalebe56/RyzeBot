@@ -4,12 +4,12 @@
 
 1. No Discord Developer Portal, abra o RyzeBot → Bot → Privileged Gateway Intents. Ative **Message Content Intent**, mantendo **Server Members Intent** ativo.
 2. Na Railway, adicione um **Volume ao serviço do RyzeBot**, montado em **/data**. Ele guarda o banco SQLite e os históricos HTML entre reinícios e deploys. Mantenha apenas **uma réplica** do bot. Não execute outra cópia com o mesmo token.
-3. Nas variáveis desse serviço, adicione **TICKETS_ENABLED=true** e aplique as alterações. O bot usa automaticamente `RAILWAY_VOLUME_MOUNT_PATH`; não precisa definir DATA_DIR. Não remova o volume nem apague seu conteúdo. Faça backups dele.
+3. Aplique as alterações e aguarde o deploy. Não é necessário configurar uma variável para ativar tickets. O bot usa automaticamente `RAILWAY_VOLUME_MOUNT_PATH`; não precisa definir DATA_DIR. Não remova o volume nem apague seu conteúdo. Faça backups dele.
 4. Garanta ao bot **Ver canais**, **Enviar mensagens**, **Ler histórico**, **Anexar arquivos**, **Inserir links**, **Gerenciar canais** e **Gerenciar cargos**. Para avisar a equipe, deixe o cargo configurado mencionável ou conceda ao bot a permissão de mencionar cargos. Mantenha as permissões existentes das boas-vindas.
 5. Deixe o canal de registros visível apenas à equipe e ao bot. Revise também permissões de outros cargos e membros nesse canal. Deixe o painel visível aos membros.
-6. Após o deploy, use **/painel_tickets** com uma conta que tenha **Gerenciar servidor**. O painel aparece no canal configurado. Repetir o comando atualiza o painel salvo.
+6. Ao iniciar, o bot procura o painel no canal configurado. Se já existir, não altera nem envia outro. Se estiver ausente ou for apagado, publica automaticamente. Também confere a cada ciclo de recuperação (aproximadamente 60 segundos), inclusive para recuperar exclusões ocorridas enquanto estava offline. O comando de publicação manual foi removido.
 
-Os tickets ficam desativados por padrão para permitir preparar volume e intent antes de ativar. As boas-vindas continuam funcionando. Na Railway, sem volume, o módulo de tickets recusa iniciar. Em execução local, os dados ficam em `data/`, ignorado pelo Git.
+Os tickets iniciam automaticamente. Ative os dois intents antes do deploy para permitir a conexão do bot ao Discord. Na Railway, sem volume, o módulo de tickets recusa iniciar. Em execução local, os dados ficam em `data/`, ignorado pelo Git.
 
 ## IDs configurados
 
@@ -26,6 +26,8 @@ Podem ser alterados pelas variáveis de `.env.example`. Vários cargos da equipe
 ## Fluxo
 
 - Painel em Components V2, destaque ciano, banner e seleção de Denunciar, Dúvidas, Parceria, Reportar bug, Seja um criador ou Seja um apoiador. Cada opção abre seu formulário.
+- O painel e a abertura do ticket informam que, das **12h às 13h** e das **23h às 8h**, no horário de Brasília, a equipe estará reduzida e o atendimento poderá demorar mais. O aviso é informativo e não bloqueia a abertura de tickets.
+- Registros de encerramento, avaliações e falhas de DM usam Components V2 com destaque ciano. O HTML aparece como arquivo dentro do registro de encerramento.
 - Um ticket ativo por pessoa. Autor e equipe configurada têm acesso. O bot menciona o autor na mensagem inicial e avisa a equipe em outra mensagem.
 - Nome com estado, categoria e nick: `🟡・apoiador・rafa`, depois `🟢・apoiador・rafa` e `🔴・apoiador・rafa`. Caracteres incompatíveis do nick são normalizados.
 - Somente a equipe assume ou encerra. O primeiro clique em Assumir ou a primeira mensagem de um atendente assume o ticket. O autor não assume seu próprio atendimento, mesmo que seja da equipe.
@@ -41,13 +43,17 @@ Podem ser alterados pelas variáveis de `.env.example`. Vários cargos da equipe
 3. Envie uma mensagem com a equipe e confira o atendente. Teste também Assumir em um novo atendimento.
 4. Encerre com motivo: confira HTML nos registros, canal arquivado sem acesso do autor e avaliação na DM.
 5. Envie uma nota e comentário; confirme o registro e a recusa de uma segunda avaliação.
-6. Reinicie o serviço e confirme que o painel e os botões continuam funcionando.
+6. Reinicie o serviço e confirme que o painel não é duplicado e os botões continuam funcionando. Apague o painel (também teste exclusão em lote) e confira a reposição automática.
 
 ## Limites
 
 O Discord limita cada categoria a 50 canais. Libere espaço ou configure outra categoria quando necessário; o bot nunca exclui tickets automaticamente. Renomear canais pode sofrer espera imposta pelo Discord; a permissão e o estado são tratados separadamente e o nome é tentado novamente.
 
-O HTML é uma cópia do histórico disponível no momento do encerramento, incluindo respostas completas dos formulários. Textos longos aparecem resumidos no painel para respeitar o limite dos componentes. Mensagens apagadas anteriormente não podem ser recuperadas. Anexos aparecem como links que podem expirar; o canal original permanece arquivado. Arquivos HTML maiores que o limite de envio do servidor deixam o encerramento pendente e exigem intervenção da equipe no volume. O HTML não é publicado em um site.
+O HTML reproduz o tema escuro de conversa do Discord, avatares, cores dos nomes, horários em UTC−3, mensagens agrupadas, respostas, Markdown básico, emojis próprios, reações, imagens, vídeos, arquivos, embeds e os componentes utilizados pelo RyzeBot. Os botões são representações visuais, sem executar ações no bot. É uma aproximação visual, não o aplicativo oficial do Discord; algumas formatações avançadas podem diferir.
+
+O histórico inclui as respostas completas dos formulários em uma seção expansível. Textos longos aparecem resumidos no painel para respeitar o limite dos componentes. Mensagens apagadas anteriormente não podem ser recuperadas. Avatares, emojis e mídias são carregados dos domínios de mídia do Discord e precisam de internet; links de anexos podem expirar. O canal original permanece arquivado. Arquivos HTML maiores que o limite de envio do servidor deixam o encerramento pendente e exigem intervenção da equipe no volume. O HTML não é publicado em um site. Históricos já exportados são preservados; o novo visual vale para novos encerramentos.
+
+Um painel já existente é preservado sem edição automática, conforme definido. Para aplicar novos textos e o aviso de horários a um painel antigo, apague apenas a mensagem do painel: o bot a repõe com o modelo atual.
 
 Verificação automatizada local: `python -m unittest discover -s tests -v`. Os testes usam Discord simulado; a conferência acima valida o funcionamento no servidor real.
 
