@@ -9,7 +9,7 @@ from unittest.mock import AsyncMock, Mock, patch
 import discord
 import config as c
 from ticket_data import Store,CATEGORIES
-from ticket_views import Panel,TicketView,RatingView,TicketForm,RatingForm,TranscriptButton,LogView,REDUCED_STAFF_NOTICE,reduced_staff,REDUCED_NOW,Action
+from ticket_views import Panel,TicketView,RatingView,TicketForm,RatingForm,TranscriptButton,LogView,REDUCED_STAFF_NOTICE,reduced_staff,REDUCED_MODAL,Action,progress,reply
 from tickets import Tickets
 from transcripts import message_html,export_html,markdown,component_html,media_url
 
@@ -185,7 +185,32 @@ class TicketTests(unittest.IsolatedAsyncioTestCase):
             with patch('ticket_views.reduced_staff',return_value=reduced):
                 form=TicketForm(self.s,'denuncia').to_dict()
                 self.assertEqual(len(form['components']),5)
-                self.assertEqual(form['components'][0].get('description'),REDUCED_NOW if reduced else None)
+                self.assertEqual(form['components'][0].get('description'),REDUCED_MODAL if reduced else None)
+
+    async def test_loading_is_replaced_by_result_or_wait(self):
+        from ticket_data import WAITING,CLOCK
+        i=Mock(extras={},edit_original_response=AsyncMock())
+        i.response.defer=AsyncMock();i.followup.send=AsyncMock()
+        await progress(i,'Criando seu ticket…')
+        first=json.dumps(i.edit_original_response.call_args.kwargs['view'].to_components(),ensure_ascii=False)
+        self.assertIn(WAITING,first)
+        await reply(i,self.s.creation_wait_message())
+        last=json.dumps(i.edit_original_response.call_args.kwargs['view'].to_components(),ensure_ascii=False)
+        self.assertNotIn(WAITING,last);self.assertIn(CLOCK,last)
+        self.assertNotIn('ticket_progress',i.extras)
+        i.followup.send.assert_not_awaited()
+
+    async def test_old_panel_clock_is_upgraded_only_once(self):
+        from ticket_data import CLOCK
+        message=self.panel_message()
+        message.components=[Mock(to_dict=Mock(return_value={'type':10,'content':'🕒 Aviso'}))]
+        await self.s.upgrade_panel_clock(message)
+        message.edit.assert_awaited_once()
+        rendered=json.dumps(message.edit.call_args.kwargs['view'].to_components(),ensure_ascii=False)
+        self.assertIn(CLOCK,rendered)
+        message.components=[Mock(to_dict=Mock(return_value={'type':10,'content':CLOCK+' Aviso'}))]
+        await self.s.upgrade_panel_clock(message)
+        message.edit.assert_awaited_once()
 
     async def test_auto_claim_only_staff_messages(self):
         t=self.ticket();self.s.claim=AsyncMock()

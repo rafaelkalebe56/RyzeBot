@@ -1,11 +1,12 @@
 import discord
 import config as c
-from ticket_data import CATEGORIES, ASSUME, END, STAR
+from ticket_data import CATEGORIES, ASSUME, END, STAR, CLOCK, WAITING
 import json
 from datetime import datetime, timezone, timedelta
 
-REDUCED_STAFF_NOTICE = '-# 🕒 Das 12h às 13h e das 23h às 8h (horário de Brasília), a equipe estará reduzida e o atendimento poderá demorar mais que o normal.'
-REDUCED_NOW = '🕒 Lembre-se: neste momento a equipe está reduzida e o atendimento pode demorar mais.'
+REDUCED_STAFF_NOTICE = f'-# {CLOCK} Das 12h às 13h e das 23h às 8h (horário de Brasília), a equipe estará reduzida e o atendimento poderá demorar mais que o normal.'
+REDUCED_MODAL = 'Lembre-se: neste momento a equipe está reduzida e o atendimento pode demorar mais.'
+REDUCED_NOW = f'{CLOCK} {REDUCED_MODAL}'
 
 
 def reduced_staff(at=None):
@@ -18,10 +19,27 @@ def safe(text, limit=450):
 
 
 async def reply(interaction, text):
+    extras = getattr(interaction, 'extras', None)
+    if isinstance(extras, dict) and extras.get('ticket_progress'):
+        await interaction.edit_original_response(view=StatusView(text),allowed_mentions=discord.AllowedMentions.none())
+        extras.pop('ticket_progress',None)
+        return
     if interaction.response.is_done():
         await interaction.followup.send(text, ephemeral=True)
     else:
         await interaction.response.send_message(text, ephemeral=True)
+
+
+class StatusView(discord.ui.LayoutView):
+    def __init__(self,text):
+        super().__init__(timeout=None)
+        self.add_item(discord.ui.Container(discord.ui.TextDisplay(text),accent_colour=c.CYAN))
+
+
+async def progress(interaction,text):
+    await interaction.response.defer(ephemeral=True,thinking=True)
+    await interaction.edit_original_response(view=StatusView(f'{WAITING} **{text}**'),allowed_mentions=discord.AllowedMentions.none())
+    interaction.extras['ticket_progress'] = True
 
 
 class Layout(discord.ui.LayoutView):
@@ -38,10 +56,10 @@ class TicketForm(discord.ui.Modal):
             field = discord.ui.TextInput(style=discord.TextStyle.paragraph, min_length=1, max_length=700, required=True)
             self.fields.append(field)
             self.add_item(discord.ui.Label(text=question, component=field,
-                                          description=REDUCED_NOW if index==0 and reduced_staff() else None))
+                                          description=REDUCED_MODAL if index==0 and reduced_staff() else None))
 
     async def on_submit(self, interaction):
-        await interaction.response.defer(ephemeral=True, thinking=True)
+        await progress(interaction,'Criando seu ticket…')
         await self.service.create(interaction, self.category, [f.value.strip() for f in self.fields])
 
     async def on_error(self, interaction, error):
@@ -179,7 +197,7 @@ class ConfirmClose(discord.ui.View):
     async def confirm(self, interaction, button):
         if interaction.user.id != self.staff_id or not self.service.is_staff(interaction.user):
             return await reply(interaction, 'Esta confirmação pertence ao atendente que a iniciou.')
-        await interaction.response.defer(ephemeral=True, thinking=True)
+        await progress(interaction,'Encerrando o ticket e preparando o histórico…')
         try:
             await self.service.close_ticket(self.ticket_id, interaction.user, self.reason)
             await reply(interaction, 'Ticket arquivado. O histórico foi salvo e o envio da avaliação foi processado.')

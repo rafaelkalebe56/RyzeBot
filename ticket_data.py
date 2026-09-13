@@ -6,6 +6,8 @@ from datetime import datetime, timezone
 ASSUME = '<:assumir:1548387873970061372>'
 END = '<:encerrar:1548387120559816734>'
 STAR = '<:estrela:1548413001990799411>'
+CLOCK = '<:relogio:1548690461982466078>'
+WAITING = '<a:aguardando:1548691281193205861>'
 CATEGORIES = {
     'denuncia': ('Denunciar', '<:denuncia:1548369485717704725>', 'Relate uma situação à equipe.', [
         'Quem deseja denunciar?', 'O que aconteceu?', 'Quando aconteceu?', 'Onde aconteceu?', 'Possui provas?']),

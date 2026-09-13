@@ -73,3 +73,11 @@ O membro recebe uma mensagem com o horário relativo da próxima tentativa. Cons
 Em discord.py 2.7.1, `Ratelimit.acquire` verifica o tamanho da janela antes de verificar se ainda existem requisições disponíveis. Com `max_ratelimit_timeout=30`, isso pode produzir `RateLimited` localmente mesmo com saldo positivo. `discord_rate_limits.py` corrige apenas a reserva de tokens disponíveis; quando o saldo acaba, o tratamento original e as respostas HTTP 429 continuam sendo respeitados. A dependência está fixada em 2.7.1; ao atualizar, revise essa compatibilidade.
 
 No primeiro início após essa correção, o prazo antigo é invalidado uma única vez para revalidar o pedido pelo limitador HTTP normal. Prazos novos continuam persistidos. O log `ryzebot.http` mostra o código da resposta de criação e os cabeçalhos de limite/restantes/tempo, sem registrar token ou conteúdo do ticket. Os registros antigos, por si só, não contêm o saldo disponível e não comprovam esgotamento real no Discord.
+
+## Emojis de carregamento e horário
+
+- `relogio` (`1548690461982466078`): painel, mensagem inicial dos tickets, lembrete de equipe reduzida após criar e avisos de fila/espera.
+- `aguardando` (`1548691281193205861`, animado): mensagem privada em Components V2 “Criando seu ticket…” após enviar o formulário e “Encerrando o ticket e preparando o histórico…” após confirmar o encerramento.
+- A mensagem de carregamento é substituída pelo resultado, erro ou aviso de espera. O GIF não permanece girando em uma fila com prazo longo.
+- Descrições dos campos do modal mantêm o lembrete em texto, sem código de emoji próprio, pois esse campo não renderiza emojis customizados.
+- O painel antigo com o relógio Unicode é atualizado uma única vez para o relógio próprio. Demais painéis existentes continuam preservados.

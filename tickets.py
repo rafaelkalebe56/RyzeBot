@@ -9,7 +9,7 @@ import math
 from collections import defaultdict
 import discord
 import config as c
-from ticket_data import Store, CATEGORIES, now
+from ticket_data import Store, CATEGORIES, now, CLOCK
 from ticket_views import Panel, TicketView, RatingView, LogView, safe, reply, reduced_staff, REDUCED_NOW
 from transcripts import export_html
 
@@ -54,8 +54,8 @@ class Tickets:
     def creation_wait_message(self):
         until = float(self.store.setting('creation_retry_at') or 0)
         if time.time() < until:
-            return f'O Discord limitou temporariamente a criação de tickets. Seu pedido foi salvo e tentarei novamente <t:{math.ceil(until)}:R>. Não precisa preencher outro formulário.'
-        return 'Seu pedido já está na fila de criação. Vou recuperar o ticket automaticamente; não precisa preencher outro formulário.'
+            return f'{CLOCK} O Discord limitou temporariamente a criação de tickets. Seu pedido foi salvo e tentarei novamente <t:{math.ceil(until)}:R>. Não precisa preencher outro formulário.'
+        return f'{CLOCK} Seu pedido já está na fila de criação. Vou recuperar o ticket automaticamente; não precisa preencher outro formulário.'
 
     def channel_name(self, ticket):
         name = unicodedata.normalize('NFKD',ticket['owner_name']).encode('ascii','ignore').decode().lower()
@@ -124,12 +124,14 @@ class Tickets:
                 try:
                     message = await channel.fetch_message(int(saved))
                     if self.is_panel(message):
+                        await self.upgrade_panel_clock(message)
                         return
                 except discord.NotFound:
                     pass
             # Search all history when the saved ID is absent/stale, including after a crash.
             async for message in channel.history(limit=None):
                 if self.is_panel(message):
+                    await self.upgrade_panel_clock(message)
                     self.store.setting('panel_message', message.id)
                     return
             attachment = discord.File(c.BASE / 'assets' / 'ticket-panel.png')
@@ -146,6 +148,11 @@ class Tickets:
             await self.ensure_panel()
         except Exception:
             self.log.exception('Não consegui conferir o painel; tentarei novamente automaticamente')
+
+    async def upgrade_panel_clock(self,message):
+        # Upgrade only panels containing the previous Unicode clock, once.
+        if '🕒' in str([x.to_dict() for x in message.components]):
+            await message.edit(view=Panel(self),allowed_mentions=discord.AllowedMentions.none())
 
     async def on_panel_delete(self, guild_id, channel_id):
         if guild_id == c.GUILD_ID and channel_id == c.TICKET_PANEL_ID:
