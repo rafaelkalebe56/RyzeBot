@@ -350,8 +350,11 @@ class Pings:
                 path = c.BASE / 'assets' / 'ping-panel.png'
                 kwargs = dict(view=Panel(self), allowed_mentions=discord.AllowedMentions.none())
                 if path.exists():
-                    with discord.File(path) as attachment:
+                    attachment = discord.File(path)
+                    try:
                         kept = await channel.send(**kwargs, file=attachment)
+                    finally:
+                        attachment.close()
                 else:
                     kept = await channel.send(**kwargs)
             self.db.execute("INSERT OR REPLACE INTO settings VALUES ('panel',?)", (str(kept.id),))

@@ -125,6 +125,28 @@ class PingsTests(unittest.IsolatedAsyncioTestCase):
         other.delete.assert_not_awaited()
         channel.send.assert_not_awaited()
 
+    async def test_publish_panel_with_real_banner_and_restore(self):
+        self.assertTrue((pings.c.BASE / 'assets' / 'ping-panel.png').exists())
+        async def history(**kwargs):
+            for msg in []:
+                yield msg
+        async def send(**kwargs):
+            attachment = kwargs['file']
+            self.assertFalse(attachment.fp.closed)
+            self.assertEqual(attachment.filename, 'ping-panel.png')
+            self.assertIn('attachment://ping-panel.png', str(kwargs['view'].to_components()))
+            return NS(id=987)
+        channel = NS(history=history, send=AsyncMock(side_effect=send))
+        self.bot.get_channel = lambda _: channel
+        await self.service.ensure_panel()
+        channel.send.assert_awaited_once()
+        self.assertTrue(channel.send.call_args.kwargs['file'].fp.closed)
+        self.assertEqual(self.service.db.execute("SELECT value FROM settings WHERE key='panel'").fetchone(), ('987',))
+        # Saved message deleted: discover no remaining panel and rebuild with banner.
+        channel.fetch_message = AsyncMock(side_effect=discord.NotFound(NS(status=404, reason='Not Found'), 'Deleted'))
+        await self.service.ensure_panel()
+        self.assertEqual(channel.send.await_count, 2)
+
     async def test_ticket_schedule_banner(self):
         for reduced in (False, True):
             with patch('ticket_views.reduced_staff', return_value=reduced):
