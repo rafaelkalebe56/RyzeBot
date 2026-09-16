@@ -24,6 +24,7 @@ class RyzeBot(discord.Client):
         self.card_slots = asyncio.Semaphore(3)
         self.tickets = None
         self.pings = None
+        self.cleanup = None
         self.presence_editor = None
 
     async def setup_hook(self):
@@ -37,6 +38,8 @@ class RyzeBot(discord.Client):
             from pings import Pings
             self.pings = Pings(self)
             self.pings.register()
+            from cleanup import Cleanup
+            self.cleanup = Cleanup(self)
         # Guild registration makes these commands available in the configured server.
         await self.tree.sync(guild=discord.Object(id=c.GUILD_ID))
         # This dedicated bot has no global commands (removes old converter commands).
@@ -159,6 +162,18 @@ class RyzeBot(discord.Client):
 
 
 bot = RyzeBot()
+
+
+@bot.tree.command(name='limpar', description='Apaga mensagens com transcrição nos logs.', guild=discord.Object(id=c.GUILD_ID))
+@app_commands.default_permissions()
+@app_commands.describe(quantidade='Quantidade de mensagens a apagar (1 a 100).', membro='Opcional: apagar somente mensagens deste membro.')
+async def cleanup_command(interaction: discord.Interaction, quantidade: app_commands.Range[int, 1, 100], membro: discord.Member = None):
+    from cleanup import ALLOWED_USERS, container
+    if interaction.user.id not in ALLOWED_USERS:
+        return await interaction.response.send_message(view=container('Você não tem autorização para usar /limpar.'), ephemeral=True)
+    if bot.cleanup is None:
+        return await interaction.response.send_message(view=container('Configure o volume persistente do bot antes de usar /limpar.'), ephemeral=True)
+    await bot.cleanup.run(interaction, quantidade, membro)
 
 
 @bot.tree.command(name='estatisticas', description='Consulta privada dos cargos de ping do RyzeMC.', guild=discord.Object(id=c.GUILD_ID))
