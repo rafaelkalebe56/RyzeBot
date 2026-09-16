@@ -94,6 +94,8 @@ class Panel(Layout):
             discord.ui.Separator(), discord.ui.ActionRow(CategorySelect(service)),
             discord.ui.TextDisplay('-# Envie provas e arquivos dentro do ticket, se necessário.'), accent_colour=c.CYAN))
         self.children[0].add_item(discord.ui.TextDisplay(REDUCED_STAFF_NOTICE))
+        if reduced_staff():
+            self.children[0].add_item(discord.ui.TextDisplay(f'{CLOCK} **Staff reduzida agora** — o atendimento pode demorar mais que o normal.'))
 
 
 class Action(discord.ui.Button):

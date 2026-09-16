@@ -37,6 +37,7 @@ class Tickets:
         self.panel_lock = asyncio.Lock()
         self.creation_lock = asyncio.Lock()
         self.worker = None
+        self.panel_audited = False
         self.renames = {}
         self.pending_refresh = {t['id'] for t in self.store.rows() if t['state'] in ('open','claimed','closed')}
 
@@ -120,7 +121,7 @@ class Tickets:
             if not (permissions.view_channel and permissions.read_message_history):
                 raise ValueError('Preciso ver o canal e ler o histórico para localizar o painel sem duplicá-lo')
             saved = self.store.setting('panel_message')
-            if saved:
+            if saved and self.panel_audited:
                 try:
                     message = await channel.fetch_message(int(saved))
                     if self.is_panel(message):
@@ -129,11 +130,21 @@ class Tickets:
                 except discord.NotFound:
                     pass
             # Search all history when the saved ID is absent/stale, including after a crash.
-            async for message in channel.history(limit=None):
+            kept = None
+            async for message in channel.history(limit=None, oldest_first=True):
                 if self.is_panel(message):
-                    await self.upgrade_panel_clock(message)
-                    self.store.setting('panel_message', message.id)
-                    return
+                    if kept is None:
+                        kept = message
+                    else:
+                        try:
+                            await message.delete()
+                        except discord.NotFound:
+                            pass
+            self.panel_audited = True
+            if kept is not None:
+                await self.upgrade_panel_clock(kept)
+                self.store.setting('panel_message', kept.id)
+                return
             attachment = discord.File(c.BASE / 'assets' / 'ticket-panel.png')
             try:
                 message = await channel.send(view=Panel(self), file=attachment,
@@ -151,7 +162,8 @@ class Tickets:
 
     async def upgrade_panel_clock(self,message):
         # Upgrade only panels containing the previous Unicode clock, once.
-        if '🕒' in str([x.to_dict() for x in message.components]):
+        content = str([x.to_dict() for x in message.components])
+        if '🕒' in content or ('Staff reduzida agora' in content) != reduced_staff():
             await message.edit(view=Panel(self),allowed_mentions=discord.AllowedMentions.none())
 
     async def on_panel_delete(self, guild_id, channel_id):

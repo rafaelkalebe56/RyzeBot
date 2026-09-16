@@ -1,0 +1,138 @@
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace as NS
+from unittest.mock import AsyncMock, patch
+
+import discord
+import pings
+from ticket_views import Panel as TicketPanel
+
+
+def member(uid, ids=(), bot=False):
+    return NS(id=uid, roles=[NS(id=x) for x in ids], bot=bot)
+
+
+def interaction(uid=1, guild_id=pings.c.GUILD_ID):
+    return NS(user=NS(id=uid), guild_id=guild_id,
+              response=NS(is_done=lambda: True, defer=AsyncMock()),
+              followup=NS(send=AsyncMock()))
+
+
+class PingsTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.bot = NS(get_channel=lambda _: None)
+        self.service = pings.Pings(self.bot, Path(self.temp.name))
+        self.service.write_log = AsyncMock()
+
+    async def asyncTearDown(self):
+        await self.service.stop()
+        self.temp.cleanup()
+
+    async def test_counts_overlap_exclude_bots(self):
+        a, b = list(pings.ROLES)[:2]
+        groups = pings.summarize([member(1, [a,b]), member(2), member(3, [a], True)])
+        self.assertEqual(groups[a], [1])
+        self.assertEqual(groups[b], [1])
+        self.assertEqual(groups[0], [2])
+
+    async def test_private_owner_checks(self):
+        for view in (pings.Stats(self.service, pings.summarize([])), pings.People(self.service, 'Teste', [])):
+            self.assertFalse(await view.interaction_check(interaction(55)))
+            self.assertTrue(await view.interaction_check(interaction(pings.OWNER_ID)))
+            view.to_components()
+
+    async def test_individual_add_remove(self):
+        rid = next(iter(pings.ROLES))
+        self.service.member = AsyncMock(return_value=member(1, [rid]))
+        for action, expected in [('add', set(pings.ROLES)-{rid}), ('remove', {rid})]:
+            i = interaction()
+            await pings.Action(self.service, action, action, '🔔').callback(i)
+            view = i.followup.send.call_args.kwargs['view']
+            choice = next(x for x in view.walk_children() if isinstance(x, pings.Choice))
+            self.assertEqual({int(x.value) for x in choice.options}, expected)
+
+    async def test_first_assignment_log_and_idempotency(self):
+        rid = next(iter(pings.ROLES))
+        role = NS(id=rid, managed=False)
+        # Comparison with a fake top role supported by the fake role itself.
+        class Role:
+            id = rid
+            managed = False
+            def __ge__(self, other):
+                return False
+        role = Role()
+        target = member(1)
+        target.guild = NS(get_role=lambda _: role, me=NS(top_role=object(), guild_permissions=NS(manage_roles=True)))
+        async def add(*args, **kwargs):
+            target.roles = [role]
+        target.add_roles = AsyncMock(side_effect=add)
+        target.remove_roles = AsyncMock()
+        self.service.member = AsyncMock(return_value=target)
+        await self.service.change(interaction(guild_id=None), {rid}, True)
+        await self.service.change(interaction(guild_id=None), {rid}, True)
+        self.service.write_log.assert_awaited_once()
+        self.assertIn('**DM**', self.service.write_log.call_args.args[0])
+        target.add_roles.assert_awaited_once()
+        self.assertTrue(target.add_roles.call_args.kwargs['atomic'])
+
+    async def test_existing_ping_no_log(self):
+        rid = next(iter(pings.ROLES))
+        target = member(1, [rid])
+        target.guild = NS(me=NS(guild_permissions=NS(manage_roles=True)))
+        self.service.member = AsyncMock(return_value=target)
+        await self.service.change(interaction(), {rid}, True)
+        self.service.write_log.assert_not_awaited()
+
+    async def test_invalid_role_never_mutates(self):
+        self.service.member = AsyncMock()
+        await self.service.change(interaction(), {123}, True)
+        self.service.member.assert_not_awaited()
+
+    async def test_reminders_skip_existing_and_do_not_repeat(self):
+        rid = next(iter(pings.ROLES))
+        targets = {1: member(1), 2: member(2, [rid])}
+        for target in targets.values():
+            target.send = AsyncMock()
+        self.service.member = AsyncMock(side_effect=lambda uid: targets[uid])
+        with patch('pings.asyncio.sleep', new=AsyncMock()):
+            await self.service.send_reminders([1,2])
+            await self.service.send_reminders([1,2])
+        targets[1].send.assert_awaited_once()
+        targets[2].send.assert_not_awaited()
+        self.assertEqual(self.service.delivery(1), ('sent',))
+        self.service.db.close()
+        self.service = pings.Pings(self.bot, Path(self.temp.name))
+        self.assertEqual(self.service.delivery(1), ('sent',))
+
+    async def test_panel_deduplicates_only_own_panel(self):
+        self.bot.user = NS(id=100)
+        view = pings.Panel(self.service)
+        components = [NS(to_dict=lambda data=data: data) for data in view.to_components()]
+        def message(uid, author):
+            return NS(id=uid, author=NS(id=author), components=components, delete=AsyncMock())
+        first, duplicate, other = message(1,100), message(2,100), message(3,200)
+        async def history(**kwargs):
+            for msg in (first,duplicate,other):
+                yield msg
+        channel = NS(history=history, fetch_message=AsyncMock(return_value=first), send=AsyncMock())
+        self.bot.get_channel = lambda _: channel
+        await self.service.ensure_panel()
+        await self.service.ensure_panel()
+        duplicate.delete.assert_awaited_once()
+        first.delete.assert_not_awaited()
+        other.delete.assert_not_awaited()
+        channel.send.assert_not_awaited()
+
+    async def test_ticket_schedule_banner(self):
+        for reduced in (False, True):
+            with patch('ticket_views.reduced_staff', return_value=reduced):
+                payload = str(TicketPanel(self.service).to_components())
+                self.assertEqual('Staff reduzida agora' in payload, reduced)
+                self.assertIn('Das 12h', payload)
+                self.assertIn('relogio', payload)
+
+
+if __name__ == '__main__':
+    unittest.main()

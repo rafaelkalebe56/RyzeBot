@@ -23,6 +23,7 @@ class RyzeBot(discord.Client):
         self.tree = app_commands.CommandTree(self)
         self.card_slots = asyncio.Semaphore(3)
         self.tickets = None
+        self.pings = None
         self.presence_editor = None
 
     async def setup_hook(self):
@@ -33,6 +34,9 @@ class RyzeBot(discord.Client):
             from tickets import Tickets
             self.tickets = Tickets(self)
             self.tickets.register()
+            from pings import Pings
+            self.pings = Pings(self)
+            self.pings.register()
         # Guild registration makes these commands available in the configured server.
         await self.tree.sync(guild=discord.Object(id=c.GUILD_ID))
         # This dedicated bot has no global commands (removes old converter commands).
@@ -51,6 +55,8 @@ class RyzeBot(discord.Client):
             return
         if self.tickets:
             self.tickets.start()
+        if self.pings:
+            self.pings.start()
         for role_id in (c.MEMBER_ROLE_ID, c.BOT_ROLE_ID):
             role = guild.get_role(role_id)
             if role is None or role.managed or role >= guild.me.top_role or not guild.me.guild_permissions.manage_roles:
@@ -131,14 +137,21 @@ class RyzeBot(discord.Client):
             await self.tickets.on_message(message)
 
     async def on_raw_message_delete(self, payload):
+        if self.pings:
+            await self.pings.on_panel_delete(payload.guild_id, payload.channel_id)
         if self.tickets:
             await self.tickets.on_panel_delete(payload.guild_id, payload.channel_id)
 
     async def on_raw_bulk_message_delete(self, payload):
+        if self.pings:
+            await self.pings.on_panel_delete(payload.guild_id, payload.channel_id)
         if self.tickets:
             await self.tickets.on_panel_delete(payload.guild_id, payload.channel_id)
 
     async def close(self):
+        if self.pings:
+            await self.pings.stop()
+            self.pings = None
         if self.tickets:
             await self.tickets.stop()
             self.tickets = None
@@ -146,6 +159,18 @@ class RyzeBot(discord.Client):
 
 
 bot = RyzeBot()
+
+
+@bot.tree.command(name='estatisticas', description='Consulta privada dos cargos de ping do RyzeMC.', guild=discord.Object(id=c.GUILD_ID))
+@app_commands.default_permissions(administrator=True)
+async def ping_statistics(interaction: discord.Interaction):
+    from pings import OWNER_ID, Stats, respond
+    if interaction.user.id != OWNER_ID:
+        return await respond(interaction, 'Somente o fundador pode usar este comando.')
+    if bot.pings is None:
+        return await respond(interaction, 'Configure o volume persistente do bot para habilitar os pings.')
+    await interaction.response.defer(ephemeral=True, thinking=True)
+    await respond(interaction, view=Stats(bot.pings, await bot.pings.groups()))
 
 
 @bot.tree.command(name='presenca', description='Configura o pensamento exibido no perfil do RyzeBot.', guild=discord.Object(id=c.GUILD_ID))
