@@ -25,9 +25,17 @@ Preparar lembretes recalcula os destinatários. A confirmação mostra quantas
 pessoas podem receber a DM. Somente após confirmar começa o envio, espaçado em
 dois segundos e sujeito aos limites do Discord. Antes de cada envio, o bot confere
 novamente os cargos. Pessoas que saíram ou já escolheram pings são ignoradas.
-Tentativas são persistidas antes do envio e não se repetem, inclusive após reiniciar
-ou quando a DM está fechada. Uma interrupção não retoma a campanha automaticamente;
-é possível preparar outra para pessoas ainda não processadas. O resultado vai aos logs.
+Tentativas são persistidas antes do envio e não se repetem automaticamente após
+reiniciar. Um novo envio confirmado pode alcançar quem já recebeu um painel e
+continua sem cargos: o painel anterior do bot é apagado antes do novo envio, sem
+apagar outras mensagens. O ID da mensagem fica salvo; para envios da versão antiga,
+o bot procura o último painel próprio no histórico da DM. Falhas e tentativas de
+resultado incerto não são repetidas. Uma interrupção não retoma a campanha automaticamente;
+é possível preparar outra para pessoas ainda não processadas. Ao terminar, a
+confirmação privada é atualizada com o resultado. O último resumo também aparece
+em `/estatisticas` e é salvo antes do envio ao canal de logs. Falhas de publicação
+nos logs são tentadas novamente a cada minuto, inclusive após reiniciar, sem
+reenviar as DMs. Se a confirmação expirar, o resumo continua disponível no comando.
 
 Os controles na DM continuam funcionando após reiniciar. Eles consultam o membro
 no servidor para alterar seus cargos. O registro da primeira aquisição via este

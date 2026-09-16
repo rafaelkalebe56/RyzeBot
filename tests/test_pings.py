@@ -90,21 +90,76 @@ class PingsTests(unittest.IsolatedAsyncioTestCase):
         await self.service.change(interaction(), {123}, True)
         self.service.member.assert_not_awaited()
 
-    async def test_reminders_skip_existing_and_do_not_repeat(self):
+    async def test_confirmed_resend_replaces_previous_and_skips_members_with_roles(self):
         rid = next(iter(pings.ROLES))
         targets = {1: member(1), 2: member(2, [rid])}
         for target in targets.values():
-            target.send = AsyncMock()
+            target.send = AsyncMock(return_value=NS(id=999))
+        self.service.remove_previous_panel = AsyncMock()
         self.service.member = AsyncMock(side_effect=lambda uid: targets[uid])
         with patch('pings.asyncio.sleep', new=AsyncMock()):
             await self.service.send_reminders([1,2])
             await self.service.send_reminders([1,2])
-        targets[1].send.assert_awaited_once()
+        self.assertEqual(targets[1].send.await_count, 2)
+        self.service.remove_previous_panel.assert_awaited_once_with(targets[1])
         targets[2].send.assert_not_awaited()
         self.assertEqual(self.service.delivery(1), ('sent',))
         self.service.db.close()
         self.service = pings.Pings(self.bot, Path(self.temp.name))
         self.assertEqual(self.service.delivery(1), ('sent',))
+
+    async def test_summary_updates_private_confirmation_when_logs_fail(self):
+        target = member(1)
+        target.send = AsyncMock(return_value=NS(id=999))
+        self.service.member = AsyncMock(return_value=target)
+        self.service.write_log = AsyncMock(side_effect=RuntimeError('Logs indisponíveis'))
+        i = NS(edit_original_response=AsyncMock())
+        with patch('pings.asyncio.sleep', new=AsyncMock()), self.assertLogs('ryzebot.pings', level='ERROR'):
+            await self.service.send_reminders([1], interaction=i)
+        text = i.edit_original_response.call_args.kwargs['content']
+        self.assertIn('Enviados: **1**', text)
+        self.assertEqual(self.service.last_report(), text)
+        self.assertIn('Resultado dos lembretes', str(pings.Stats(self.service, pings.summarize([])).to_components()))
+        self.assertEqual(self.service.db.execute('SELECT logged FROM reports').fetchone(), (0,))
+        # A restart retries only the summary, never the delivered DM.
+        self.service.db.close()
+        self.service = pings.Pings(self.bot, Path(self.temp.name))
+        self.service.write_log = AsyncMock()
+        await self.service.flush_logs()
+        await self.service.flush_logs()
+        self.service.write_log.assert_awaited_once_with(text)
+        target.send.assert_awaited_once()
+
+    async def test_expired_confirmation_still_logs_summary(self):
+        i = NS(edit_original_response=AsyncMock(side_effect=RuntimeError('Expirou')))
+        with self.assertLogs('ryzebot.pings', level='ERROR'):
+            await self.service.send_reminders([], interaction=i)
+        self.service.write_log.assert_awaited_once()
+        self.assertIn('Enviados: **0**', self.service.last_report())
+        self.assertEqual(self.service.db.execute('SELECT logged FROM reports').fetchone(), (1,))
+
+    async def test_previous_panel_removal_preserves_other_messages(self):
+        self.bot.user = NS(id=100)
+        data = pings.Panel(self.service).to_components()
+        panel = NS(author=NS(id=100), components=[NS(to_dict=lambda value=value: value) for value in data], delete=AsyncMock())
+        other = NS(author=NS(id=100), components=[], delete=AsyncMock())
+        async def history(**kwargs):
+            for item in [other, panel]:
+                yield item
+        target = NS(id=1, create_dm=AsyncMock(return_value=NS(history=history)))
+        self.service.db.execute("INSERT INTO deliveries(user_id,status) VALUES (1,'sent')")
+        await self.service.remove_previous_panel(target)
+        panel.delete.assert_awaited_once()
+        other.delete.assert_not_awaited()
+
+    async def test_summary_counts_delivery_failures(self):
+        target = member(1)
+        target.send = AsyncMock(side_effect=discord.Forbidden(NS(status=403, reason='Forbidden'), 'DM fechada'))
+        self.service.member = AsyncMock(return_value=target)
+        with patch('pings.asyncio.sleep', new=AsyncMock()):
+            await self.service.send_reminders([1])
+        self.assertIn('Falhas de DM: **1**', self.service.last_report())
+        self.assertIn('Não processados: **0**', self.service.last_report())
 
     async def test_panel_deduplicates_only_own_panel(self):
         self.bot.user = NS(id=100)

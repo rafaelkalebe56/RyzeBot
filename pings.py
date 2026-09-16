@@ -168,6 +168,9 @@ class Stats(Layout):
             items.append(discord.ui.Section(discord.ui.TextDisplay(f'**{title}**\n{len(ids)} pessoas'),
                                             accessory=PeopleButton(service, title, ids)))
         items.append(discord.ui.ActionRow(PrepareDM(service)))
+        previous = service.last_report()
+        if previous:
+            items.append(discord.ui.TextDisplay(previous))
         self.add_item(discord.ui.Container(*items, accent_colour=c.CYAN))
 
 
@@ -179,13 +182,13 @@ class PrepareDM(discord.ui.Button):
     async def callback(self, interaction):
         await interaction.response.defer(ephemeral=True, thinking=True)
         groups = await self.service.groups()
-        ids = [uid for uid in groups[0] if not self.service.delivery(uid)]
+        ids = [uid for uid in groups[0] if self.service.eligible(uid)]
         if not ids:
             return await respond(interaction, 'Nenhum membro elegível: todos escolheram pings ou já receberam uma tentativa de lembrete.')
         view = Layout(self.service, owner=True)
         view.add_item(discord.ui.Container(discord.ui.TextDisplay(
             f'### Confirmar lembretes\nEnviar o painel **Escolha seus pings no RyzeMC** por DM para até **{len(ids)} pessoas** sem cargos de ping?\n'
-            'Quem escolher cargos antes do envio será ignorado. Não repetiremos tentativas anteriores.'),
+            'Quem escolher cargos antes do envio será ignorado. Se já enviamos um painel, ele será apagado e substituído por um recente. Outras mensagens serão preservadas.'),
             discord.ui.ActionRow(ConfirmDM(self.service, ids)), accent_colour=c.CYAN))
         await respond(interaction, view=view)
 
@@ -196,11 +199,13 @@ class ConfirmDM(discord.ui.Button):
         self.service, self.ids, self.used = service, ids, False
 
     async def callback(self, interaction):
-        if self.used or (self.service.campaign and not self.service.campaign.done()):
-            return await respond(interaction, 'Este envio já foi iniciado. Acompanhe o canal de logs.')
-        self.used = True
-        self.service.campaign = asyncio.create_task(self.service.send_reminders(self.ids))
-        await respond(interaction, 'Envio confirmado. O resultado será registrado no canal de logs.')
+        async with self.service.locks['campaign']:
+            if self.used or (self.service.campaign and not self.service.campaign.done()):
+                return await respond(interaction, 'Este envio já foi iniciado. Aguarde o resumo na confirmação ou consulte /estatisticas.')
+            await interaction.response.send_message('Envio iniciado. Ao terminar, esta mensagem mostrará o resultado. O resumo também ficará em /estatisticas e no canal de logs.', ephemeral=True,
+                                                    allowed_mentions=discord.AllowedMentions.none())
+            self.used = True
+            self.service.campaign = asyncio.create_task(self.service.send_reminders(self.ids, interaction=interaction))
 
 
 class Pings:
@@ -213,7 +218,11 @@ class Pings:
             CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT);
             CREATE TABLE IF NOT EXISTS acquired (user_id INTEGER PRIMARY KEY, source TEXT, logged INTEGER DEFAULT 0);
             CREATE TABLE IF NOT EXISTS deliveries (user_id INTEGER PRIMARY KEY, status TEXT);
+            CREATE TABLE IF NOT EXISTS reports (id INTEGER PRIMARY KEY, content TEXT, logged INTEGER DEFAULT 0);
         ''')
+        if 'message_id' not in {row[1] for row in self.db.execute('PRAGMA table_info(deliveries)')}:
+            self.db.execute('ALTER TABLE deliveries ADD COLUMN message_id INTEGER')
+            self.db.commit()
         self.locks = defaultdict(asyncio.Lock)
         self.panel_lock = asyncio.Lock()
         self.worker = self.campaign = None
@@ -275,6 +284,14 @@ class Pings:
     async def flush_logs(self):
         # Serialize retries and interaction logs to prevent simultaneous duplicates.
         async with self.locks['logs']:
+            for report_id, content in self.db.execute('SELECT id,content FROM reports WHERE logged=0 ORDER BY id').fetchall():
+                try:
+                    await self.write_log(content)
+                except Exception:
+                    log.exception('Resumo de lembretes pendente; nova tentativa automática')
+                    return
+                self.db.execute('UPDATE reports SET logged=1 WHERE id=?', (report_id,))
+                self.db.commit()
             for uid, source in self.db.execute('SELECT user_id,source FROM acquired WHERE logged=0').fetchall():
                 try:
                     await self.write_log(f'### 🔔 Pings definidos\n<@{uid}> pegou seu cargo de ping através de **{source}**.')
@@ -287,12 +304,37 @@ class Pings:
     def delivery(self, uid):
         return self.db.execute('SELECT status FROM deliveries WHERE user_id=?', (uid,)).fetchone()
 
-    async def send_reminders(self, ids):
+    def eligible(self, uid):
+        row = self.delivery(uid)
+        return row is None or row[0] == 'sent'
+
+    async def remove_previous_panel(self, member):
+        row = self.db.execute('SELECT message_id FROM deliveries WHERE user_id=?', (member.id,)).fetchone()
+        channel = await member.create_dm()
+        if row and row[0]:
+            try:
+                message = await channel.fetch_message(row[0])
+            except discord.NotFound:
+                return
+            if self.is_panel(message):
+                await message.delete()
+            return
+        # Older versions did not retain message IDs. Find only our latest ping panel.
+        async for message in channel.history(limit=None):
+            if self.is_panel(message):
+                await message.delete()
+                return
+
+    def last_report(self):
+        row = self.db.execute('SELECT content FROM reports ORDER BY id DESC LIMIT 1').fetchone()
+        return row[0] if row else None
+
+    async def send_reminders(self, ids, *, interaction=None):
         sent = skipped = failed = 0
         try:
             for uid in ids:
                 async with self.locks[uid]:
-                    if self.delivery(uid):
+                    if not self.eligible(uid):
                         skipped += 1
                         continue
                     member = await self.member(uid)
@@ -300,26 +342,37 @@ class Pings:
                         skipped += 1
                         continue
                     # Persist before sending: a restart cannot cause duplicate DMs.
-                    self.db.execute('INSERT INTO deliveries VALUES (?,?)', (uid, 'attempted'))
+                    previous = self.delivery(uid)
+                    self.db.execute("INSERT INTO deliveries(user_id,status) VALUES (?,?) ON CONFLICT(user_id) DO UPDATE SET status=excluded.status", (uid, 'attempted'))
                     self.db.commit()
                     try:
-                        await member.send(view=Panel(self, dm=True), allowed_mentions=discord.AllowedMentions.none())
+                        if previous:
+                            await self.remove_previous_panel(member)
+                        message = await member.send(view=Panel(self, dm=True), allowed_mentions=discord.AllowedMentions.none())
                     except discord.HTTPException:
                         failed += 1
                         status = 'failed'
                     else:
                         sent += 1
                         status = 'sent'
+                        self.db.execute('UPDATE deliveries SET message_id=? WHERE user_id=?', (message.id, uid))
                     self.db.execute('UPDATE deliveries SET status=? WHERE user_id=?', (status, uid))
                     self.db.commit()
                 await asyncio.sleep(2)
         except Exception:
             log.exception('Envio de lembretes interrompido')
         finally:
-            try:
-                await self.write_log(f'### ✉️ Resultado dos lembretes\nEnviados: **{sent}**\nIgnorados: **{skipped}**\nFalhas de DM: **{failed}**\nNão processados: **{len(ids)-sent-skipped-failed}**')
-            except Exception:
-                log.exception('Não consegui registrar o resultado dos lembretes')
+            text = (f'### ✉️ Resultado dos lembretes\nEnviados: **{sent}**\nIgnorados: **{skipped}**\n'
+                    f'Falhas de DM: **{failed}**\nNão processados: **{len(ids)-sent-skipped-failed}**\n'
+                    f'-# Finalizado <t:{int(discord.utils.utcnow().timestamp())}:f>.')
+            self.db.execute('INSERT INTO reports(content) VALUES (?)', (text,))
+            self.db.commit()
+            if interaction is not None:
+                try:
+                    await interaction.edit_original_response(content=text, allowed_mentions=discord.AllowedMentions.none())
+                except Exception:
+                    log.exception('Confirmação indisponível; resumo salvo em /estatisticas e na fila de logs')
+            await self.flush_logs()
 
     def is_panel(self, message):
         def matches(items):
