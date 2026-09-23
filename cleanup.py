@@ -1,7 +1,7 @@
 """Restricted channel cleanup with an archive written before any deletion."""
 import asyncio
 import json
-import logging
+import logs as audit
 from collections import defaultdict
 
 import discord
@@ -10,7 +10,7 @@ from transcripts import CSS, esc, message_html, MEDIA_HOSTS
 
 ALLOWED_USERS = {1462597159433277627, 1549538234789527583}
 SCAN_LIMIT = 1000
-log = logging.getLogger('ryzebot.cleanup')
+log = audit.get_logger('ryzebot.cleanup')
 
 
 def container(text, filename=None):
@@ -111,13 +111,13 @@ class Cleanup:
         heading = f'### 🧹 Limpeza de mensagens\n**Responsável:** <@{interaction.user.id}>\n**Canal:** <#{channel.id}>\n**Filtro:** ' + (f'<@{member.id}>' if member else 'Todos os membros')
         attachment = discord.File(path)
         try:
-            record = await logs.send(view=container(heading + f'\n**Em andamento:** {len(messages)} mensagens selecionadas. A transcrição contém a cópia anterior à exclusão.', path.name),
-                                     file=attachment, allowed_mentions=discord.AllowedMentions.none())
+            record = await audit.send(logs,view=container(heading + f'\n**Em andamento:** {len(messages)} mensagens selecionadas. A transcrição contém a cópia anterior à exclusão.', path.name), file=attachment)
         finally:
             attachment.close()
         try:
             for message in messages:
                 try:
+                    audit.suppress_delete(message.id)
                     await message.delete(reason=f'/limpar por {interaction.user.id}; registro {record.id}')
                 except discord.NotFound:
                     states[str(message.id)] = 'missing'
@@ -136,7 +136,7 @@ class Cleanup:
             attachment = discord.File(path)
             published = True
             try:
-                await record.edit(view=container(heading + '\n' + summary, path.name), attachments=[attachment], allowed_mentions=discord.AllowedMentions.none())
+                await audit.edit(record,view=container(heading + '\n' + summary, path.name), attachments=[attachment])
             except (discord.HTTPException, discord.RateLimited):
                 published = False
                 log.exception('Resultado final salvo em %s; log inicial %s', path, record.id)

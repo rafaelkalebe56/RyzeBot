@@ -1,7 +1,7 @@
 """Persistent notification preferences, private owner statistics and DM reminders."""
 import asyncio
 import contextlib
-import logging
+import logs as audit
 import sqlite3
 from collections import defaultdict
 
@@ -19,7 +19,7 @@ ROLES = {
     1549578170234183770: ('Sorteios', '🎁'),
     1549578405018607716: ('Spoilers', '👀'),
 }
-log = logging.getLogger('ryzebot.pings')
+log = audit.get_logger('ryzebot.pings')
 
 
 def held(member):
@@ -277,9 +277,7 @@ class Pings:
         channel = self.bot.get_channel(LOG_ID)
         if channel is None:
             raise ValueError('Canal de logs indisponível')
-        view = discord.ui.LayoutView(timeout=None)
-        view.add_item(discord.ui.Container(discord.ui.TextDisplay(text), accent_colour=c.CYAN))
-        await channel.send(view=view, allowed_mentions=discord.AllowedMentions.none())
+        await audit.send(channel, text=text)
 
     async def flush_logs(self):
         # Serialize retries and interaction logs to prevent simultaneous duplicates.

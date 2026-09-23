@@ -1,6 +1,6 @@
 import asyncio
 import json
-import logging
+import logs as audit
 import re
 import sqlite3
 import unicodedata
@@ -23,7 +23,7 @@ class CreationDelayed(Exception):
 class Tickets:
     def __init__(self, bot, folder=None):
         self.bot = bot
-        self.log = logging.getLogger('ryzebot.tickets')
+        self.log = audit.get_logger('ryzebot.tickets')
         self.folder = folder or c.DATA_DIR
         self.store = Store(self.folder)
         if self.store.setting('creation_cooldown_version') != '2':
@@ -338,7 +338,7 @@ class Tickets:
                 raise ValueError('HTML excede limite de envio do Discord; equipe precisa exportá-lo do volume')
             attachment=discord.File(path)
             try:
-                msg=await logs.send(view=LogView(ticket,filename=path.name),file=attachment,allowed_mentions=discord.AllowedMentions.none())
+                msg=await audit.send(logs,view=LogView(ticket,filename=path.name),file=attachment)
             finally:
                 attachment.close()
             self.store.update(ticket['id'],log_message_id=msg.id)
@@ -365,7 +365,7 @@ class Tickets:
             self.store.update(ticket['id'],dm_failed=1)
             guild=self.bot.get_guild(ticket['guild_id'])
             logs=await self.channel(guild,c.TICKET_LOG_ID)
-            await logs.send(view=LogView(ticket,kind='dm_failed'),allowed_mentions=discord.AllowedMentions.none())
+            await audit.send(logs,view=LogView(ticket,kind='dm_failed'))
         except discord.HTTPException:
             self.log.exception('Avaliação pendente de envio por DM')
 
@@ -378,7 +378,7 @@ class Tickets:
             if not ticket['rating_logged']:
                 try:
                     logs=await self.channel(guild,c.TICKET_LOG_ID)
-                    await logs.send(view=LogView(ticket,kind='rating'),allowed_mentions=discord.AllowedMentions.none())
+                    await audit.send(logs,view=LogView(ticket,kind='rating'))
                     self.store.update(ticket_id,rating_logged=1)
                 except discord.HTTPException:
                     self.log.exception('Avaliação salva, envio ao canal de registros pendente')

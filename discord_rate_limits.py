@@ -4,7 +4,7 @@ Its acquire() checks window duration before checking available tokens. A long
 window is not itself an exhausted bucket. Keep upstream handling when no token
 is available, including all server 429/retry_after processing.
 """
-import logging
+import logs as audit
 import aiohttp
 from discord.http import Ratelimit
 
@@ -34,7 +34,7 @@ def trace_config():
         if params.method != 'POST' or not params.url.path.endswith('/channels') or '/guilds/' not in params.url.path:
             return
         h = params.response.headers
-        logging.getLogger('ryzebot.http').info(
+        audit.get_logger('ryzebot.http').info(
             'Criar canal: HTTP=%s limite=%s restantes=%s janela_segundos=%s retry_after=%s data_servidor=%s',
             params.response.status, h.get('X-RateLimit-Limit'), h.get('X-RateLimit-Remaining'),
             h.get('X-RateLimit-Reset-After'), h.get('Retry-After'), h.get('Date'))

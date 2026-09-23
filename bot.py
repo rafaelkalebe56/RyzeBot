@@ -1,5 +1,5 @@
 import asyncio
-import logging
+import logs as audit
 import os
 import discord
 from discord import app_commands
@@ -9,7 +9,7 @@ from messages import welcome_view
 from presence import Presence, PresencePanel
 from discord_rate_limits import install as install_rate_limit_fix, trace_config
 
-log = logging.getLogger('ryzebot')
+log = audit.get_logger('ryzebot')
 
 
 class RyzeBot(discord.Client):
@@ -26,8 +26,10 @@ class RyzeBot(discord.Client):
         self.pings = None
         self.cleanup = None
         self.presence_editor = None
+        self.audit = audit.Logs(self)
 
     async def setup_hook(self):
+        audit.configure()
         self.presence_editor = Presence(self)
         if os.getenv('RAILWAY_ENVIRONMENT_ID') and not os.getenv('RAILWAY_VOLUME_MOUNT_PATH'):
             log.error('Tickets indisponíveis: adicione um volume persistente ao serviço na Railway.')
@@ -56,6 +58,7 @@ class RyzeBot(discord.Client):
         if guild is None:
             log.error('Adicione este bot ao servidor configurado em GUILD_ID.')
             return
+        await self.audit.snapshot(guild)
         if self.tickets:
             self.tickets.start()
         if self.pings:
@@ -127,6 +130,7 @@ class RyzeBot(discord.Client):
         if member.guild.id != c.GUILD_ID:
             return
         jobs = [self.assign_role(member)]
+        jobs.append(self.audit.joined(member))
         # Bots get their own role, without public welcome or DM.
         if not member.bot:
             jobs.extend([self.send_welcome(member), self.send_dm(member)])
@@ -140,16 +144,71 @@ class RyzeBot(discord.Client):
             await self.tickets.on_message(message)
 
     async def on_raw_message_delete(self, payload):
+        if payload.guild_id == c.GUILD_ID:
+            await self.audit.deleted(payload)
         if self.pings:
             await self.pings.on_panel_delete(payload.guild_id, payload.channel_id)
         if self.tickets:
             await self.tickets.on_panel_delete(payload.guild_id, payload.channel_id)
 
     async def on_raw_bulk_message_delete(self, payload):
+        if payload.guild_id == c.GUILD_ID and payload.channel_id != c.TICKET_LOG_ID:
+            ids = [mid for mid in payload.message_ids if not audit.consume_delete(mid)]
+            if ids:
+                await self.audit.emit('🗑️ Exclusão em lote', f'**Canal:** <#{payload.channel_id}>\n**Mensagens:** {len(ids)}\n**IDs:** ' + ', '.join(str(mid) for mid in sorted(ids)) + '\n**Responsável:** Não identificado')
         if self.pings:
             await self.pings.on_panel_delete(payload.guild_id, payload.channel_id)
         if self.tickets:
             await self.tickets.on_panel_delete(payload.guild_id, payload.channel_id)
+
+    async def on_raw_message_edit(self, payload):
+        if payload.guild_id == c.GUILD_ID:
+            await self.audit.edited(payload)
+
+    async def on_member_remove(self, member):
+        if member.guild.id == c.GUILD_ID:
+            await self.audit.left(member)
+
+    async def on_member_update(self, before, after):
+        if after.guild.id == c.GUILD_ID:
+            await self.audit.member_updated(before, after)
+
+    async def on_invite_create(self, invite):
+        if invite.guild and invite.guild.id == c.GUILD_ID:
+            await self.audit.invite_created(invite)
+
+    async def on_invite_delete(self, invite):
+        if invite.guild and invite.guild.id == c.GUILD_ID:
+            await self.audit.invite_deleted(invite)
+
+    async def on_audit_log_entry_create(self, entry):
+        if entry.guild.id == c.GUILD_ID and entry.action in (discord.AuditLogAction.ban, discord.AuditLogAction.unban, discord.AuditLogAction.kick):
+            actor = f'<@{entry.user_id}>' if entry.user_id else 'Não identificado'
+            await self.audit.emit('🛡️ Moderação', f'**Ação:** {entry.action.name}\n**Membro:** `{getattr(entry.target,"id","Não identificado")}`\n**Responsável:** {actor}\n**Motivo:** {audit.safe(entry.reason or "Não informado")}')
+
+    async def on_guild_channel_create(self, channel):
+        if channel.guild.id == c.GUILD_ID:
+            await self.audit.structure('➕ Canal criado', channel)
+
+    async def on_guild_channel_delete(self, channel):
+        if channel.guild.id == c.GUILD_ID:
+            await self.audit.structure('➖ Canal excluído', channel)
+
+    async def on_guild_channel_update(self, before, after):
+        if after.guild.id == c.GUILD_ID:
+            await self.audit.structure('⚙️ Canal alterado', after, before)
+
+    async def on_guild_role_create(self, role):
+        if role.guild.id == c.GUILD_ID:
+            await self.audit.structure('➕ Cargo criado', role)
+
+    async def on_guild_role_delete(self, role):
+        if role.guild.id == c.GUILD_ID:
+            await self.audit.structure('➖ Cargo excluído', role)
+
+    async def on_guild_role_update(self, before, after):
+        if after.guild.id == c.GUILD_ID:
+            await self.audit.structure('⚙️ Cargo alterado', after, before)
 
     async def close(self):
         if self.pings:
