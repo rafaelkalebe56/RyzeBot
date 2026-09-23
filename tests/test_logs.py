@@ -1,11 +1,38 @@
 import unittest
 from types import SimpleNamespace as NS
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
+import asyncio
 import discord
 import logs
 
 
 class LogsTests(unittest.IsolatedAsyncioTestCase):
+    async def test_start_reports_permission_and_version(self):
+        service = logs.Logs(NS())
+        service.emit = AsyncMock()
+        guild = NS(me=NS(guild_permissions=NS(view_audit_log=False)))
+        await service.start(guild)
+        await service.start(guild)
+        service.emit.assert_awaited_once()
+        self.assertIn('auditoria-v3', service.emit.call_args.args[1])
+        self.assertIn('SEM PERMISSÃO', service.emit.call_args.args[1])
+        await service.stop()
+
+    async def test_poll_recovers_actor_without_gateway_duplicates(self):
+        service = logs.Logs(NS(user=NS(id=999)))
+        service.emit = AsyncMock()
+        entry = NS(id=987,user_id=321,target=NS(id=123),reason=None,
+                   action=discord.AuditLogAction.channel_update,before={'name':'old'},after={'name':'new'})
+        async def history(**kwargs):
+            yield entry
+        guild=NS(me=NS(guild_permissions=NS(view_audit_log=True)),audit_logs=history)
+        with patch('logs.asyncio.sleep',new=AsyncMock(side_effect=asyncio.CancelledError)):
+            with self.assertRaises(asyncio.CancelledError):
+                await service.poll(guild)
+        await service.audit_entry(entry)
+        service.emit.assert_awaited_once()
+        self.assertIn('<@321>', service.emit.call_args.args[1])
+
     def test_invites_no_guessing(self):
         one = NS(code='one', uses=4)
         self.assertIs(logs.invite_delta({'one':3}, [one]), one)

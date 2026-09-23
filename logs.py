@@ -2,6 +2,8 @@
 import asyncio
 import logging
 import time
+import os
+import contextlib
 from logging.handlers import RotatingFileHandler
 import discord
 import config as c
@@ -73,6 +75,39 @@ class Logs:
         self.invites = None
         self.lock = asyncio.Lock()
         self.audit_seen = set()
+        self.worker = None
+        self.since = discord.utils.utcnow()
+        self.announced = False
+
+    async def start(self, guild):
+        if not self.announced:
+            revision = os.getenv('RAILWAY_GIT_COMMIT_SHA', 'não informado')[:12]
+            allowed = guild.me.guild_permissions.view_audit_log
+            await self.emit('⚙️ Sistema de logs iniciado', f'**Versão:** auditoria-v3\n**Deploy:** `{revision}`\n**Ver registro de auditoria:** {"Permitido" if allowed else "SEM PERMISSÃO — ative no cargo do bot"}\nCargos e canais usam o responsável fornecido pela auditoria do Discord.')
+            get_logger('ryzebot.logs').info('auditoria-v3 deploy=%s acesso_auditoria=%s', revision, allowed)
+            self.announced = True
+        if self.worker is None or self.worker.done():
+            self.worker = asyncio.create_task(self.poll(guild))
+
+    async def poll(self, guild):
+        # Recover events missed by the gateway; use entry IDs to avoid duplicates.
+        while True:
+            if guild.me and guild.me.guild_permissions.view_audit_log:
+                try:
+                    checkpoint = discord.utils.utcnow()
+                    async for entry in guild.audit_logs(limit=None, after=self.since, oldest_first=True):
+                        await self.audit_entry(entry)
+                    from datetime import timedelta
+                    self.since = checkpoint - timedelta(seconds=60)
+                except (discord.HTTPException, discord.RateLimited):
+                    get_logger('ryzebot.logs').exception('Consulta da auditoria falhou; nova tentativa em 30 segundos')
+            await asyncio.sleep(30)
+
+    async def stop(self):
+        if self.worker:
+            self.worker.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await self.worker
 
     async def audit_entry(self, entry):
         titles = {
@@ -165,16 +200,6 @@ class Logs:
         joined = f'<t:{int(member.joined_at.timestamp())}:R>' if member.joined_at else 'Não disponível'
         await self.emit('📤 Membro saiu', f'**Membro:** {safe(member)} (`{member.id}`)\n**Entrada no servidor:** {joined}\n-# Saída não é atribuída automaticamente a uma expulsão.')
 
-    async def member_updated(self, before, after):
-        old, new = {r.id for r in before.roles}, {r.id for r in after.roles}
-        if old != new:
-            added = ', '.join(f'<@&{r}>' for r in sorted(new-old)) or 'Nenhum'
-            removed = ', '.join(f'<@&{r}>' for r in sorted(old-new)) or 'Nenhum'
-            await self.emit('🏷️ Cargos alterados', f'**Membro:** <@{after.id}> (`{after.id}`)\n**Adicionados:** {added}\n**Removidos:** {removed}\n**Responsável:** Não identificado')
-        if before.timed_out_until != after.timed_out_until:
-            until = f'<t:{int(after.timed_out_until.timestamp())}:f>' if after.timed_out_until else 'Removido'
-            await self.emit('⏳ Castigo alterado', f'**Membro:** <@{after.id}> (`{after.id}`)\n**Até:** {until}\n**Responsável:** Não identificado')
-
     async def deleted(self, payload):
         if payload.channel_id == c.TICKET_LOG_ID or consume_delete(payload.message_id):
             return
@@ -195,18 +220,3 @@ class Logs:
         if old and old.content == new:
             return
         await self.emit('✏️ Mensagem editada', f'**Canal:** <#{payload.channel_id}>\n**Mensagem:** `{payload.message_id}`\n**Antes:**\n{safe(old.content) if old else "Não disponível no cache"}\n**Depois:**\n{safe(new)}')
-
-    async def structure(self, kind, item, before=None):
-        details = f'**Nome:** {safe(item.name)}\n**ID:** `{item.id}`'
-        if before:
-            changes = []
-            for attribute in ('name', 'topic', 'position', 'slowmode_delay', 'nsfw', 'permissions', 'colour', 'mentionable', 'hoist'):
-                old, new = getattr(before, attribute, None), getattr(item, attribute, None)
-                if old != new:
-                    changes.append(f'**{attribute}:** {safe(old,250)} → {safe(new,250)}')
-            if getattr(before, 'overwrites', None) != getattr(item, 'overwrites', None):
-                changes.append('**Permissões específicas do canal:** alteradas')
-            if not changes:
-                return
-            details += '\n' + '\n'.join(changes)
-        await self.emit(kind, details + '\n**Responsável:** Não identificado')

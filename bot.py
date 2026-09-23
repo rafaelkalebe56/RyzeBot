@@ -62,6 +62,7 @@ class RyzeBot(discord.Client):
             log.error('Adicione este bot ao servidor configurado em GUILD_ID.')
             return
         await self.audit.snapshot(guild)
+        await self.audit.start(guild)
         if self.role_restore:
             await self.role_restore.recover(guild)
         if not guild.me.guild_permissions.view_audit_log:
@@ -193,6 +194,7 @@ class RyzeBot(discord.Client):
             await self.audit.audit_entry(entry)
 
     async def close(self):
+        await self.audit.stop()
         if self.role_restore:
             self.role_restore.close()
             self.role_restore = None

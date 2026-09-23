@@ -1,5 +1,11 @@
 # Logs centralizados
 
+Na inicialização, o canal recebe a versão `auditoria-v3`, o commit informado pela
+Railway e o estado de Ver registro de auditoria. Se a versão não aparecer, confira
+o deploy ativo e as permissões de envio ao canal. Registros antigos não são editados.
+A consulta à auditoria a cada 30 segundos recupera eventos não recebidos pelo
+gateway desde a conexão atual. IDs de entradas evitam duplicatas entre os dois caminhos.
+
 `logs.py` centraliza o envio e a atualização dos registros no Discord, o logger
 dos módulos do bot e o acompanhamento dos eventos. Destino atual:
 `TICKET_LOG_ID`, padrão `1541537942416400595`.
