@@ -72,6 +72,47 @@ class Logs:
         self.bot = bot
         self.invites = None
         self.lock = asyncio.Lock()
+        self.audit_seen = set()
+
+    async def audit_entry(self, entry):
+        titles = {
+            'ban': '🔨 Membro banido', 'unban': '🔓 Banimento removido', 'kick': '📤 Membro expulso',
+            'member_role_update': '🏷️ Cargos do membro alterados', 'member_update': '👤 Membro atualizado',
+            'channel_create': '➕ Canal criado', 'channel_delete': '➖ Canal excluído', 'channel_update': '⚙️ Canal alterado',
+            'role_create': '➕ Cargo criado', 'role_delete': '➖ Cargo excluído', 'role_update': '⚙️ Cargo alterado',
+            'overwrite_create': '🔐 Permissão adicionada', 'overwrite_update': '🔐 Permissão alterada',
+            'overwrite_delete': '🔐 Permissão removida',
+            'message_delete': '🛡️ Exclusão registrada na auditoria', 'message_bulk_delete': '🛡️ Limpeza registrada na auditoria',
+        }
+        action = entry.action.name
+        if action not in titles or entry.id in self.audit_seen:
+            return
+        # /limpar already publishes its own authoritative actor and transcript.
+        if action.startswith('message_') and entry.user_id == getattr(self.bot.user, 'id', None):
+            return
+        self.audit_seen.add(entry.id)
+        if len(self.audit_seen) > 2000:
+            self.audit_seen = set(sorted(self.audit_seen)[-1000:])
+        uid = entry.user_id
+        target_id = getattr(entry.target, 'id', None)
+        actor = f'<@{uid}> (`{uid}`)' if uid else 'Não fornecido pelo Discord'
+        target = f'{safe(entry.target,150)} (`{target_id}`)' if target_id else 'Não fornecido'
+        details = [f'**Responsável:** {actor}', f'**Alvo:** {target}', f'**Motivo:** {safe(entry.reason or "Não informado",400)}']
+        labels = {'roles':'Cargos', 'timed_out_until':'Castigo até', 'nick':'Apelido', 'name':'Nome',
+                  'permissions':'Permissões', 'allow':'Permissões permitidas', 'deny':'Permissões negadas', 'topic':'Descrição'}
+        def display(value):
+            if isinstance(value, list):
+                return ', '.join(f'{safe(v,70)} (`{getattr(v,"id","?")}`)' for v in value)[:700] or 'Nenhum'
+            return safe(value,400)
+        old, new = dict(entry.before), dict(entry.after)
+        for key in sorted(old.keys() | new.keys()):
+            if old.get(key) != new.get(key):
+                details.append(f'**{labels.get(key,key)}:** {display(old.get(key))} → {display(new.get(key))}')
+        if action.startswith('message_'):
+            extra = entry.extra
+            details.append(f'**Canal:** <#{getattr(getattr(extra,"channel",None),"id","?")}>\n**Quantidade:** {getattr(extra,"count","Não disponível")}\n-# O Discord não fornece os IDs das mensagens nesta entrada; ela não é atribuída a uma mensagem específica.')
+        details.append(f'-# Auditoria `{entry.id}`')
+        await self.emit(titles[action], '\n'.join(details))
 
     async def emit(self, title, text):
         content = f'### {title}\n{text}\n-# <t:{int(discord.utils.utcnow().timestamp())}:f>'

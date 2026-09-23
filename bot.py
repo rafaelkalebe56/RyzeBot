@@ -25,6 +25,7 @@ class RyzeBot(discord.Client):
         self.tickets = None
         self.pings = None
         self.cleanup = None
+        self.role_restore = None
         self.presence_editor = None
         self.audit = audit.Logs(self)
 
@@ -42,6 +43,8 @@ class RyzeBot(discord.Client):
             self.pings.register()
             from cleanup import Cleanup
             self.cleanup = Cleanup(self)
+            from role_restore import RoleRestore
+            self.role_restore = RoleRestore(self)
         # Guild registration makes these commands available in the configured server.
         await self.tree.sync(guild=discord.Object(id=c.GUILD_ID))
         # This dedicated bot has no global commands (removes old converter commands).
@@ -59,6 +62,10 @@ class RyzeBot(discord.Client):
             log.error('Adicione este bot ao servidor configurado em GUILD_ID.')
             return
         await self.audit.snapshot(guild)
+        if self.role_restore:
+            await self.role_restore.recover(guild)
+        if not guild.me.guild_permissions.view_audit_log:
+            log.error('Ative Ver registro de auditoria para identificar responsáveis por ações.')
         if self.tickets:
             self.tickets.start()
         if self.pings:
@@ -130,6 +137,8 @@ class RyzeBot(discord.Client):
         if member.guild.id != c.GUILD_ID:
             return
         jobs = [self.assign_role(member)]
+        if self.role_restore:
+            jobs.append(self.role_restore.restore(member))
         jobs.append(self.audit.joined(member))
         # Bots get their own role, without public welcome or DM.
         if not member.bot:
@@ -167,11 +176,9 @@ class RyzeBot(discord.Client):
 
     async def on_member_remove(self, member):
         if member.guild.id == c.GUILD_ID:
+            if self.role_restore:
+                await self.role_restore.save(member)
             await self.audit.left(member)
-
-    async def on_member_update(self, before, after):
-        if after.guild.id == c.GUILD_ID:
-            await self.audit.member_updated(before, after)
 
     async def on_invite_create(self, invite):
         if invite.guild and invite.guild.id == c.GUILD_ID:
@@ -182,35 +189,13 @@ class RyzeBot(discord.Client):
             await self.audit.invite_deleted(invite)
 
     async def on_audit_log_entry_create(self, entry):
-        if entry.guild.id == c.GUILD_ID and entry.action in (discord.AuditLogAction.ban, discord.AuditLogAction.unban, discord.AuditLogAction.kick):
-            actor = f'<@{entry.user_id}>' if entry.user_id else 'Não identificado'
-            await self.audit.emit('🛡️ Moderação', f'**Ação:** {entry.action.name}\n**Membro:** `{getattr(entry.target,"id","Não identificado")}`\n**Responsável:** {actor}\n**Motivo:** {audit.safe(entry.reason or "Não informado")}')
-
-    async def on_guild_channel_create(self, channel):
-        if channel.guild.id == c.GUILD_ID:
-            await self.audit.structure('➕ Canal criado', channel)
-
-    async def on_guild_channel_delete(self, channel):
-        if channel.guild.id == c.GUILD_ID:
-            await self.audit.structure('➖ Canal excluído', channel)
-
-    async def on_guild_channel_update(self, before, after):
-        if after.guild.id == c.GUILD_ID:
-            await self.audit.structure('⚙️ Canal alterado', after, before)
-
-    async def on_guild_role_create(self, role):
-        if role.guild.id == c.GUILD_ID:
-            await self.audit.structure('➕ Cargo criado', role)
-
-    async def on_guild_role_delete(self, role):
-        if role.guild.id == c.GUILD_ID:
-            await self.audit.structure('➖ Cargo excluído', role)
-
-    async def on_guild_role_update(self, before, after):
-        if after.guild.id == c.GUILD_ID:
-            await self.audit.structure('⚙️ Cargo alterado', after, before)
+        if entry.guild.id == c.GUILD_ID:
+            await self.audit.audit_entry(entry)
 
     async def close(self):
+        if self.role_restore:
+            self.role_restore.close()
+            self.role_restore = None
         if self.pings:
             await self.pings.stop()
             self.pings = None

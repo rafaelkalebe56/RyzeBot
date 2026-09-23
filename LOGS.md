@@ -11,8 +11,9 @@ Seus mecanismos existentes de persistência e recuperação continuam nos servi�
 Novos eventos: entradas/saídas, convites, mensagens editadas/apagadas, exclusões
 em lote, mudanças de cargos e castigos de membros, canais e cargos criados,
 alterados ou excluídos. Banimentos, desbanimentos e expulsões usam eventos reais
-do registro de auditoria para informar responsável e motivo. Outros eventos
-não atribuem responsáveis por coincidência: exibem Não identificado.
+do registro de auditoria para informar responsável e motivo. Mudanças de cargos,
+castigos, canais e permissões também usam diretamente entradas de auditoria,
+sem atribuir ações por coincidência de horário. Ver registro de auditoria é necessário.
 
 Todos usam containers ciano sem notificações. Mensagens do canal de logs e
 edições/exclusões individuais de mensagens de bots são ignoradas. Exclusões por
@@ -40,3 +41,24 @@ Permissões: Gerenciar servidor para consultar usos; Gerenciar canais para event
 de criação/exclusão de convites; Ver registro de auditoria para ações de moderação.
 Server Members Intent e Message Content Intent já devem estar ativados.
 O canal de logs deve ser privado e permitir ver/enviar mensagens e anexar arquivos.
+
+## Cargos na reentrada
+
+`role_restore.py` salva cargos na saída em `DATA_DIR/member-roles.sqlite3`.
+Ignora @everyone, Membros, bots e cargos automáticos gerenciados pelo Discord.
+Saídas apenas com Membros não geram snapshot e removem snapshots antigos para
+evitar devolver cargos revogados. Membros continua sendo atribuído pelo fluxo normal.
+
+Na reentrada, consulta os cargos atuais e devolve os ausentes individualmente,
+preservando cargos do onboarding. O log Membro reentrou e recebeu seus cargos de
+volta lista os cargos realmente devolvidos. Cargos inexistentes/gerenciados são
+informados como indisponíveis. Cargos acima do bot e falhas ficam pendentes no
+banco para recuperação na próxima conexão enquanto o membro estiver presente.
+Requer Gerenciar cargos e posição superior aos cargos devolvidos.
+
+Só são conhecidas saídas observadas com o bot conectado e membro em cache;
+não há recuperação de saídas anteriores à instalação. Requer volume persistente.
+
+Exclusões feitas por moderadores têm uma entrada separada de auditoria com
+responsável, canal e quantidade. O Discord não fornece os IDs das mensagens nessa
+entrada, portanto o bot não atribui exclusões individuais por suposição.
