@@ -140,6 +140,15 @@ class Logs:
                 return ', '.join(f'{safe(v,70)} (`{getattr(v,"id","?")}`)' for v in value)[:700] or 'Nenhum'
             return safe(value,400)
         old, new = dict(entry.before), dict(entry.after)
+        if action == 'member_role_update':
+            role_mentions = lambda roles: ', '.join(f'<@&{role.id}>' for role in roles) or 'Nenhum'
+            member = f'<@{target_id}> (`{target_id}`)' if target_id else 'Não fornecido'
+            await self.emit('🏷️ Cargos alterados',
+                            f'**Membro:** {member}\n'
+                            f'**Adicionados:** {role_mentions(new.get("roles", []))}\n'
+                            f'**Removidos:** {role_mentions(old.get("roles", []))}\n'
+                            f'**Responsável:** {actor}')
+            return
         for key in sorted(old.keys() | new.keys()):
             if old.get(key) != new.get(key):
                 details.append(f'**{labels.get(key,key)}:** {display(old.get(key))} → {display(new.get(key))}')
