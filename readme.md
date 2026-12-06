@@ -85,8 +85,16 @@ O projeto tem testes automáticos que simulam o Discord para conferir tickets, n
 python -m unittest discover -s tests -v
 ```
 
+## Como foi feito
+
+A maior parte do bot foi feita por mim, estudando a documentação do discord.py e as bibliotecas de Discord.
+
+Para algumas partes eu usei ajuda de IA: o **GPT Plus** e o **Claude Free**. Elas me ajudaram principalmente com o que eu não domino, como a transcrição dos tickets em HTML, e com outros detalhes pontuais. Os testes automáticos foram feitos pelo Claude, a IA da Anthropic.
+
+Documentação que usei para estudar:
+- discord.py: https://discordpy.readthedocs.io
+
 ## Créditos
 
 - Feito para o servidor RyzeMC.
-- Os testes automáticos foram feitos pelo Claude, a IA da Anthropic.
 - A fonte DejaVu Sans usada nos cartões tem licença própria, em `assets/FONT-LICENSE.txt`.
